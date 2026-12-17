@@ -33,7 +33,8 @@ export const labels: Obj = {
   pending: 'Pending referral', not_sought: 'Not sought', received: 'Referral received', proceed_without: 'Proceed without referral',
 };
 export const initials = (name: string) => (name || '?').split(/[ .-]+/).filter(Boolean).slice(0, 2).map(x => x[0]).join('').toUpperCase();
-export const date = (value: string) => value ? new Date(value).toLocaleDateString(undefined, {month: 'short', day: 'numeric'}) : '—';
+// A bare date (2026-12-17) is a calendar day, not midnight UTC, which would show as the day before in the US.
+export const date = (value: string) => value ? new Date(value.length === 10 ? value + 'T12:00:00' : value).toLocaleDateString(undefined, {month: 'short', day: 'numeric'}) : '—';
 export const ago = (value: string) => {
   const s = (Date.now() - new Date(value).getTime()) / 1000;
   if (s < 60) return 'just now';

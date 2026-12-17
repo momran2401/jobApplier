@@ -45,7 +45,8 @@ Then decide:
   soft_gaps: array of short strings, the gaps that are not blockers.
   score: a number from 1 to 5 with one decimal, your holistic judgment of fit (skills and experience alignment,
   seniority fit, role fit with what the profile says the candidate wants). Not an average of anything.
-  summary: one sentence a friend would say about whether to apply and why.
+  summary: one plain sentence, under 30 words: the strongest reason this fits and the main thing missing. Talk to the
+  candidate as "you". Do not say whether to apply; that is their decision.
 Only facts in the posting and the profile. Never invent a requirement or an evidence phrase."""
 
 

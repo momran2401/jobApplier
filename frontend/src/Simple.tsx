@@ -1,0 +1,153 @@
+import {useCallback, useEffect, useRef, useState} from 'react';
+import {ArrowUpRight, Check, CircleAlert, Link2, LoaderCircle, Moon, Search, Square, Sun, X} from 'lucide-react';
+import {ago, api, date, hasToken, Obj} from './api';
+import {Button, Logo} from './ui';
+import {Profile} from './screens/Profile';
+import {SimpleJob, tone} from './screens/SimpleJob';
+import {SimpleSettings} from './screens/SimpleSettings';
+
+const NAV = [['jobs', 'Jobs'], ['profile', 'Profile'], ['settings', 'Settings']] as const;
+const TABS = [['decide', 'To decide'], ['saved', 'Saved'], ['applied', 'Applied']] as const;
+const EMPTY: Obj = {decide: 'Nothing to decide. Paste a job link above to score it.', saved: 'No saved jobs yet. Open a scored job and choose Apply.', applied: 'Nothing applied to yet.'};
+const UNDO_MS = 7000;
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+const readTheme = () => {try {return localStorage.getItem('theme') === 'dark' ? 'dark' : 'light';} catch {return 'light';}};
+
+/** Every link in pasted text, whatever surrounds it. */
+const linksIn = (text: string) => [...new Set((text.match(/https?:\/\/[^\s<>"']+/g) || []).map(u => u.replace(/[),.;\]]+$/, '')))];
+
+/** Which list a job belongs to. Works for jobs added in the classic view too. */
+export function stageOf(j: Obj, progress?: Obj): 'decide' | 'saved' | 'applied' {
+  const status = j.status === 'preparing' ? progress?.prior || j.status : j.status;
+  if (['applied', 'submitted', 'submitting', 'uncertain', 'rejected', 'offer'].includes(status)) return 'applied';
+  if (j.undecided) return 'decide';
+  return j.kept || j.package || ['saved', 'advised', 'ready', 'approved'].includes(status) ? 'saved' : 'decide';
+}
+
+export default function Simple() {
+  const lastState = useRef('');
+  const [state, setState] = useState<Obj | null>(null), [screen, setScreen] = useState('jobs'), [tab, setTab] = useState<string>('decide');
+  const [theme, setTheme] = useState(readTheme), [links, setLinks] = useState(''), [query, setQuery] = useState('');
+  const [detail, setDetail] = useState<string | null>(null), [busy, setBusy] = useState(''), [notice, setNotice] = useState(''), [error, setError] = useState('');
+  const [removing, setRemoving] = useState<{id: string, name: string}[]>([]);
+  const timers = useRef<Record<string, number>>({});
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#13110f' : '#f4efe6');
+    try {localStorage.setItem('theme', theme);} catch {/* private mode */}
+  }, [theme]);
+  const refresh = useCallback(async () => {
+    const next = await api('/state'), text = JSON.stringify(next);
+    if (text !== lastState.current) {lastState.current = text; setState(next);}
+  }, []);
+  useEffect(() => {refresh().catch(e => setError(e.message));}, [refresh]);
+  const running = !!state && Object.keys(state.progress || {}).length > 0;
+  useEffect(() => {
+    const id = setInterval(() => {if (hasToken()) refresh().catch(() => {});}, running ? 1000 : 3500);
+    return () => clearInterval(id);
+  }, [refresh, running]);
+  async function run(name: string, action: () => Promise<any>, success?: string) {
+    setBusy(name); setError('');
+    try {const result = await action(); await refresh(); if (success) setNotice(success); return result;}
+    catch (e: any) {setError(e.message);}
+    finally {setBusy('');}
+  }
+  useEffect(() => {if (notice) {const id = setTimeout(() => setNotice(''), 5000); return () => clearTimeout(id);}}, [notice]);
+  useEffect(() => {document.body.classList.toggle('modal-open', !!detail); return () => document.body.classList.remove('modal-open');}, [detail]);
+  useEffect(() => {
+    const esc = (e: KeyboardEvent) => {if (e.key === 'Escape') setDetail(null);};
+    window.addEventListener('keydown', esc);
+    return () => window.removeEventListener('keydown', esc);
+  }, []);
+  if (!state) return <div className="boot"><div className="boot-core"><img src="/favicon.svg" alt="" className="boot-mark"/><h2>Loading</h2>
+    {error ? <p className="error-text">{error}</p> : <LoaderCircle className="spin"/>}</div></div>;
+
+  const add = (text: string) => {
+    const urls = linksIn(text);
+    if (!urls.length) {setError('No link found. Paste the full address, starting with https://'); return;}
+    run('add', async () => {
+      const r = await api('/jobs', 'POST', {urls, mode: 'advisor', analyze: true});
+      setLinks(''); setTab('decide');
+      if (r.errors.length) setError(r.errors.map((e: Obj) => `${e.url}: ${e.error}`).join(' '));
+      const parts = [r.imported.length && `Scoring ${plural(r.imported.length, 'job')}.`, r.duplicates.length && `${plural(r.duplicates.length, 'link')} already in your list.`].filter(Boolean);
+      if (parts.length) setNotice(parts.join(' '));
+      if (!r.imported.length && r.duplicates.length === 1) setDetail(r.duplicates[0]);
+    });
+  };
+  // Deleting is permanent on the server, so it only happens once the Undo button is gone.
+  const remove = (j: Obj) => {
+    setDetail(null);
+    setRemoving(list => [...list, {id: j.id, name: j.company || 'the job'}]);
+    timers.current[j.id] = window.setTimeout(async () => {
+      await run('delete', () => api(`/jobs/${j.id}`, 'DELETE'));
+      setRemoving(list => list.filter(x => x.id !== j.id));
+    }, UNDO_MS);
+  };
+  const undo = (id: string) => {clearTimeout(timers.current[id]); setRemoving(list => list.filter(x => x.id !== id));};
+
+  const jobs: Obj[] = state.jobs.filter((j: Obj) => !removing.some(r => r.id === j.id));
+  const groups: Record<string, Obj[]> = {decide: [], saved: [], applied: []};
+  jobs.forEach(j => groups[stageOf(j, state.progress?.[j.id])].push(j));
+  const q = query.trim().toLowerCase();
+  const shown = q ? jobs.filter(j => `${j.company} ${j.title}`.toLowerCase().includes(q)) : groups[tab];
+  const active = jobs.find(j => j.id === detail);
+  const companyOf = (j: Obj) => (state.companies || []).find((c: Obj) => c.id === j.company_id);
+
+  return <div className="app simple">
+    <header className="topnav">
+      <a className="brand" href="/" aria-label="JobApplier home"><img className="brand-mark" src="/favicon.svg" alt=""/>JobApplier</a>
+      <nav>{NAV.map(([id, title]) => <button key={id} className={screen === id ? 'on' : ''} onClick={() => setScreen(id)} aria-current={screen === id ? 'page' : undefined}>{title}
+        {id === 'profile' && !state.profile.verified && <i className="dot" title="Profile not verified"/>}</button>)}</nav>
+      <div className="iconbar">
+        {running && <button className="pill stop" onClick={() => run('stop', () => api('/stop', 'POST'), 'Stopped.')}><Square size={12}/>Stop</button>}
+        <button className="round" aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'} onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>{theme === 'dark' ? <Sun size={15}/> : <Moon size={15}/>}</button>
+      </div>
+    </header>
+
+    <main className="main">
+      {error && <div className="alert" role="alert"><CircleAlert size={18}/><span>{error}</span><button onClick={() => setError('')} aria-label="Dismiss error"><X size={15}/></button></div>}
+
+      {screen === 'jobs' && <div className="dash">
+        <form className="paste" onSubmit={e => {e.preventDefault(); add(links);}}>
+          <h1><label htmlFor="links">Paste a job link</label></h1>
+          <div className="paste-box"><Link2 size={18}/>
+            <textarea id="links" autoFocus rows={1} value={links} disabled={busy === 'add'} placeholder="One link or a whole list. Scoring starts as soon as you paste."
+              onChange={e => setLinks(e.target.value)}
+              onKeyDown={e => {if (e.key === 'Enter' && !e.shiftKey) {e.preventDefault(); if (links.trim()) add(links);}}}
+              onPaste={e => {const text = e.clipboardData.getData('text'); if (!links.trim() && linksIn(text).length) {e.preventDefault(); add(text);}}}/>
+            {busy === 'add' ? <LoaderCircle size={18} className="spin"/> : links.trim() && <button className="cream small">Score</button>}</div>
+        </form>
+
+        <section className="board">
+          <div className="rule-head">
+            <div className="filters" role="tablist">{TABS.map(([id, title]) => <button key={id} role="tab" aria-selected={!q && tab === id} className={!q && tab === id ? 'on' : ''} onClick={() => {setTab(id); setQuery('');}}>{title} <em>{groups[id].length}</em></button>)}</div>
+            <label className="search"><Search size={14}/><input placeholder="Search all jobs" aria-label="Search all jobs" value={query} onChange={e => setQuery(e.target.value)}/></label>
+          </div>
+          {shown.length === 0 ? <p className="col-empty">{q ? 'No matches.' : EMPTY[tab]}</p> : <div className="rows">{shown.map(j => {
+            const p = state.progress?.[j.id], stage = stageOf(j, p), keywords = j.package?.ats?.percent ?? j.ats?.percent;
+            return <div className="row" key={j.id} role="button" tabIndex={0} onClick={() => setDetail(j.id)} onKeyDown={e => {if (e.key === 'Enter' && e.target === e.currentTarget) setDetail(j.id);}}>
+              {p?.operation === 'research' ? <LoaderCircle size={20} className="spin muted"/> : j.fit_score != null
+                ? <span className={'score fit-' + tone(j.fit_score)[0]} title={`Match ${j.fit_score} out of 5`}>{j.fit_score.toFixed(1)}</span> : <span className="score none" title="Not scored">–</span>}
+              <span className="serif company"><Logo company={companyOf(j)} name={j.company} size={30}/><span>{j.company}</span></span>
+              <span className="row-main"><span className="title">{j.title && j.title !== 'Untitled opportunity' ? j.title : p ? 'Reading the posting' : j.url.replace(/^https?:\/\/(www\.)?/, '')}</span>
+                <span className="sub">{p ? p.detail || p.stage : j.error && !j.fit ? <span className="amber">Couldn’t read this posting. Open to fix.</span> : j.fit?.summary || j.summary || ''}</span></span>
+              <span className="row-ats">{keywords != null && <><b>{keywords}%</b> ATS</>}</span>
+              <span className="row-end" onClick={e => e.stopPropagation()}>{stage === 'applied' ? <span className={'status s-' + (j.action_required ? 'needs_attention' : j.status)}><i/>{j.action_required ? 'Reply needed' : ({rejected: 'Rejected', offer: 'Offer', uncertain: 'Check outcome'} as Obj)[j.status] || `Applied ${date(j.submitted_at || j.created_at)}`}</span>
+                : j.fit_score == null && !p ? <button className="pill" disabled={!!busy} onClick={() => run('score', () => api(`/jobs/${j.id}/research`, 'POST'))}>Score</button>
+                : j.package?.resume || j.package?.letter ? <span className="small muted">{[j.package.resume && 'Resume', j.package.letter && 'letter'].filter(Boolean).join(' + ')}</span>
+                : <span className="small muted">{ago(j.created_at)}</span>}</span>
+              <ArrowUpRight size={15} className="row-go"/>
+            </div>;
+          })}</div>}
+        </section>
+      </div>}
+      {screen === 'profile' && <Profile state={state} run={run} busy={busy}/>}
+      {screen === 'settings' && <SimpleSettings state={state} run={run} busy={busy}/>}
+    </main>
+
+    {removing.length > 0 ? <div className="toast" role="status">Deleted {removing[removing.length - 1].name}.<Button onClick={() => undo(removing[removing.length - 1].id)}>Undo</Button></div>
+      : notice && <div className="toast" role="status"><Check size={16}/>{notice}<button onClick={() => setNotice('')} aria-label="Dismiss notification"><X size={14}/></button></div>}
+    {active && <SimpleJob key={active.id} job={active} stage={stageOf(active, state.progress?.[active.id])} state={state} run={run} busy={busy} error={error} close={() => setDetail(null)} remove={() => remove(active)}
+      kept={() => setTab('saved')} goProfile={() => {setDetail(null); setScreen('profile');}}/>}
+  </div>;
+}

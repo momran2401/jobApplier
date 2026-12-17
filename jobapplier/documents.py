@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import stat
+import unicodedata
 import uuid
 import zipfile
 from pathlib import Path
@@ -97,7 +98,26 @@ def save_latex_source(store, text):
     return latex_source(store)
 
 
+# Characters outside ASCII land on the wrong glyph with the resume's T1 fonts: a typed "I²C" came out as "IšC" in the
+# PDF text, so a keyword search never found it. Everything generated is written in forms that survive the round trip.
+ASCII_FORMS = {"²": "2", "³": "3", "¹": "1", "₂": "2", "µ": "u", "μ": "u", "Ω": "Ohm", "×": "x", "≥": ">=", "≤": "<=", "±": "+/-",
+               "–": "-", "—": "-", "‑": "-", "−": "-", "‘": "'", "’": "'", "“": '"', "”": '"', "…": "...", "•": "-", "·": "-",
+               "\u00a0": " ", "\u200b": "", "→": "to", "°": " deg "}
+
+
+def plain_ascii(text):
+    text = "".join(ASCII_FORMS.get(c, c) for c in str(text))
+    out = []
+    for c in text:
+        if ord(c) < 128 or 0xC0 <= ord(c) <= 0xFF and c not in "ÐÞßðþÿ×÷":
+            out.append(c)  # Latin-1 letters (é, ü) share their slot with T1
+        else:
+            out.append(unicodedata.normalize("NFKD", c).encode("ascii", "ignore").decode())
+    return "".join(out)
+
+
 def latex_escape(text):
+    text = plain_ascii(text)
     mapping = {"\\": r"\textbackslash{}", "&": r"\&", "%": r"\%", "$": r"\$", "#": r"\#",
                "_": r"\_", "{": r"\{", "}": r"\}", "~": r"\textasciitilde{}", "^": r"\textasciicircum{}"}
     return "".join(mapping.get(c, c) for c in text)
@@ -172,6 +192,75 @@ def trim_one(categories):
     return [c for c in categories if c.get("items")], f"{best['name']}: {dropped}"
 
 
+SKILL_LINE = 98  # characters of a skills line at this resume's size, with a little slack
+
+
+def trim_line(categories):
+    """One step toward one page. Only whole lines free space, so first shorten the categories that wrap, then drop
+    the last (least relevant) category, and only at the end thin out the one that remains."""
+    width = lambda c: len(c["name"]) + 2 + len(", ".join(c["items"]))  # noqa: E731
+    wrapping = [c for c in categories if width(c) > SKILL_LINE and len(c["items"]) > 1]
+    if wrapping:
+        # the one with the least text on its last line frees a line soonest
+        c = min(wrapping, key=lambda c: width(c) % SKILL_LINE)
+        return categories, f"{c['name']}: {c['items'].pop()}"
+    if len(categories) > 1:
+        return categories[:-1], f"{categories[-1]['name']}: {', '.join(categories[-1]['items'])}"
+    return trim_one(categories)
+
+
+# ---- experience bullets: shown to the model as plain text, never as TeX ----
+ITEM = re.compile(r"\\item\s+(.*?)(?=\\item\b|\\end\{itemize\})", re.S)
+MACRO = re.compile(r"\\href\{[^{}]*\}\s*\{(?:\\text(?:bf|it)\{([^{}]*)\}|([^{}]*))\}|\\text(?:bf|it|superscript|subscript)\{([^{}]*)\}")
+TOKEN = re.compile(r"<<(\d+):([^<>]*)>>")
+
+
+def resume_bullets(source):
+    """Every \\item of the resume as {id, raw, text, tokens}. Links and bold text become <<n:label>> tokens that a
+    rewrite must keep; a bullet with any other TeX in it, or that is not unique, is left out (never edited)."""
+    out = []
+    for n, m in enumerate(ITEM.finditer(source), 1):
+        raw, tokens = m.group(1).strip(), []
+
+        def token(t):
+            tokens.append(t.group(0))
+            return f"<<{len(tokens)}:{next((g for g in t.groups() if g is not None), '')}>>"
+        text = re.sub(r"\s+", " ", MACRO.sub(token, raw))
+        text = re.sub(r"\\([&%$#_])", r"\1", text).replace("~", " ").replace("--", "-").strip()
+        if text and not re.search(r"[\\{}]", text) and not re.search(r"(?<!\\)%", raw) and source.count(raw) == 1:
+            out.append({"id": f"b{n}", "raw": raw, "text": text, "tokens": tokens})
+    return out
+
+
+def bullet_text(text):
+    """A bullet as a person reads it: tokens replaced by their label."""
+    return TOKEN.sub(lambda m: m.group(2), str(text))
+
+
+def bullet_tex(bullet, proposed):
+    """The rewritten bullet as TeX: model text is escaped, the original links and bold come back through the tokens.
+    None when a token was lost, repeated or invented."""
+    seen = [int(m.group(1)) for m in TOKEN.finditer(proposed)]
+    if sorted(seen) != list(range(1, len(bullet["tokens"]) + 1)):
+        return None
+    out, last = [], 0
+    for m in TOKEN.finditer(proposed):
+        out += [latex_escape(proposed[last:m.start()]), bullet["tokens"][int(m.group(1)) - 1]]
+        last = m.end()
+    return "".join(out + [latex_escape(proposed[last:])]).strip()
+
+
+def tex_text(source):
+    """The words of a LaTeX resume, for keyword checks on the master without compiling it."""
+    body = source.split("\\begin{document}", 1)[-1].split("\\end{document}", 1)[0]
+    body = re.sub(r"(?<!\\)%.*", "", body)
+    body = re.sub(r"\\href\{[^{}]*\}", "", body)
+    body = re.sub(r"\\textsuperscript\{([^{}]*)\}", r"\1", body)
+    body = re.sub(r"\\([&%$#_])", r"\1", body)
+    body = re.sub(r"\\[a-zA-Z]+\*?(?:\[[^\]]*\])?", " ", body)
+    return re.sub(r"\s+", " ", re.sub(r"[{}\\]", "", body)).strip()
+
+
 async def compile_tex(directory, main):
     path = (directory / main).resolve()
     if not path.is_relative_to(directory.resolve()) or not path.is_file():
@@ -235,9 +324,11 @@ def main_tex(source, settings):
     return configured
 
 
-async def build_resume(store, jid, skills=None, *, categories=None, edits=None, max_pages=1, attempts=8):
-    """Tailored resume PDF. With `categories`, the skills block is rendered in the resume's style and trimmed
-    item by item until the PDF fits `max_pages` (the one-page rule). `edits` are accepted experience edits."""
+async def build_resume(store, jid, skills=None, *, categories=None, edits=None, max_pages=1):
+    """Tailored resume PDF. With `categories`, the skills block is rendered in the resume's style and trimmed, lowest
+    priority first, to the largest set that fits `max_pages` (the one-page rule); compiling is quick, so the cut is
+    found by bisection instead of a fixed number of tries. If no set fits, your own skills block is used, and then
+    your own bullets too, so a one-page master always gives a one-page result. `edits` are experience edits."""
     docs, settings = store.documents(), store.settings()
     source = next((d for d in docs if d["kind"] == "latex"), None)
     master = next((d for d in docs if d["kind"] == "resume" and d["path"].endswith(".pdf")), None)
@@ -245,6 +336,7 @@ async def build_resume(store, jid, skills=None, *, categories=None, edits=None, 
     out.mkdir(parents=True, mode=0o700)
     diff, warning, dropped, skills_block, tex, cats = "", "", [], "", "", []
     start = end = None
+    note, edits_kept = "", bool(edits)
     if source:
         main = main_tex(source, settings)
         main_path = store.root / "documents" / source["id"] / "project" / main
@@ -264,28 +356,48 @@ async def build_resume(store, jid, skills=None, *, categories=None, edits=None, 
             replace_block(base, start, end, "")  # markers must survive the edits
         cats = [dict(c, items=list(c.get("items") or [])) for c in (categories or [])]  # copies: trimming mutates
         original_block = block_between(old, start, end)
-        for attempt in range(attempts + 1):
-            if cats:
+        limit = max(max_pages, baseline_pages)
+
+        async def build(text):
+            target.write_text(text)
+            return await compile_tex(out / "tailored", main)
+
+        if cats:
+            states = [(cats, [])]  # every step of the trim, from everything down to a single skill
+            while trimmed := trim_line([dict(c, items=list(c["items"])) for c in states[-1][0]]):
+                states.append((trimmed[0], states[-1][1] + [trimmed[1]]))
+            versions = [replace_block(base, start, end, render_skills(c, original_block)) for c, _ in states]
+            pick, (pdf, pages) = 0, await build(versions[0])
+            if pages > limit:
+                low, high, pick = 1, len(states) - 1, None
+                while low <= high:
+                    middle = (low + high) // 2
+                    if (await build(versions[middle]))[1] <= limit:
+                        pick, high = middle, middle - 1
+                    else:
+                        low = middle + 1
+            if pick is not None:
+                (cats, dropped), new = states[pick], versions[pick]
                 skills_block = render_skills(cats, original_block)
-                new = replace_block(base, start, end, skills_block)
             else:
-                new = replace_skills(base, start, end, skills or [])
-            target.write_text(new)
-            pdf, pages = await compile_tex(out / "tailored", main)
-            limit = max(max_pages, baseline_pages)
-            if pages <= limit or not cats or attempt == attempts:
-                break
-            trimmed = trim_one(cats)
-            if not trimmed:
-                break
-            cats, item = trimmed
-            dropped.append(item)
+                cats, dropped, skills_block, new = [], [], original_block, base
+                note = "Your own skills section was kept: no tailored version fit on one page."
+            pdf, pages = await build(new)
+            if pages > limit and edits:
+                new, edits_kept = old, False
+                note = "Your original wording was kept: the tailored version did not fit on one page."
+                pdf, pages = await build(new)
+        else:
+            new = replace_skills(base, start, end, skills or [])
+            pdf, pages = await build(new)
         tex = new
         diff = "".join(difflib.unified_diff(old.splitlines(True), new.splitlines(True), fromfile="Master", tofile="Tailored"))
         if pages > max(max_pages, baseline_pages):
-            warning = f"The tailored resume is {pages} pages even after trimming {len(dropped)} skills. Inspect the PDF layout."
-        elif pages != baseline_pages:
-            warning = f"Page count changed from {baseline_pages} to {pages}. Inspect the PDF layout."
+            warning = f"The tailored resume is {pages} pages. Inspect the PDF layout."
+        elif pages > max_pages:
+            warning = f"Your master resume is {baseline_pages} pages, so the tailored one is {pages}. Shorten the master to get one page."
+        else:
+            warning = note
         (out / "resume.tex").write_text(new)
     elif master:
         pdf, pages = store.root / master["path"], master["pages"]
@@ -297,7 +409,7 @@ async def build_resume(store, jid, skills=None, *, categories=None, edits=None, 
     return {"path": str((out / "resume.pdf").relative_to(store.root)), "sha256": hashlib.sha256((out / "resume.pdf").read_bytes()).hexdigest(),
             "pages": pages, "diff": diff, "warning": warning, "dropped": dropped, "skills_block": skills_block.strip(),
             "tex_path": str((out / "resume.tex").relative_to(store.root)) if tex else "",
-            "categories": cats}
+            "categories": cats, "edits_kept": edits_kept}
 
 
 LETTER_TEMPLATE = r"""\documentclass[11pt]{article}

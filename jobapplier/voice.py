@@ -16,7 +16,7 @@ showcase showcases showcasing pivotal meticulously meticulous vibrant unparallel
 synergies game-changer game-changing testament commendable groundbreaking foster fostering holistic garner trailblazing
 unleash transformative seamless seamlessly empower empowering elevate elevating mission-critical visionary disruptive
 reimagine reimagining unprecedented state-of-the-art supercharge future-proof unlock unlocking democratize
-revolutionary synergize captivate underscores""".split()
+revolutionary synergize captivate underscores spearheaded spearheading spearhead cross-functional utilized utilizing""".split()
 PHRASES = ["in today's", "in today’s", "it's important to note", "it is important to note", "it's worth noting", "it is worth noting",
            "in order to", "let's dive", "let's explore", "let's unpack", "dive into", "at the end of the day", "moving forward",
            "to put this in perspective", "it goes without saying", "i would be happy to", "i'd be happy to",
@@ -38,6 +38,8 @@ REFRAMES = [re.compile(p, re.I) for p in (
     r"\bthe question (isn't|is not) [^.!?]{2,60}?[.;,] (the question is|it's)\b",
     r"\bstop \w+ing [^.!?]{2,40}?[.;,] start\b",
 )]
+# Leftovers from the chat or a template: an unfilled bracket, or the model talking about its own draft.
+LEFTOVER = re.compile(r"\[[A-Za-z][^\]\n]{1,60}\]|\bas an ai\b|\bhere(?:'s| is) (?:a|an|the|your) (?:\w+ ){0,3}(?:letter|draft|version)\b", re.I)
 DASH = re.compile(r"(?<=[A-Za-z,.!?)])\s*[—–]\s*(?=[A-Za-z(])")
 PHRASE_RE = re.compile(r"(?<![a-z])(" + "|".join(re.escape(p) for p in PHRASES) + r")(?![a-z])", re.I)
 WORD_RE = re.compile(r"(?<![a-z-])(" + "|".join(re.escape(w) for w in WORDS) + r")(?![a-z-])", re.I)
@@ -57,6 +59,8 @@ def check(text):
         if m:
             found.append(f'"not X, but Y" construction: "{m.group(0).strip()[:60]}"')
             break
+    for m in LEFTOVER.finditer(text):
+        found.append(f'leftover text "{m.group(0)}"')
     if DASH.search(text):
         found.append("a dash used as punctuation between words")
     out = []

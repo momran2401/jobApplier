@@ -97,6 +97,30 @@ class Browser:
             if not keep and not page.is_closed():
                 await page.close()
 
+    async def read_rendered(self, url, wait_ms=3500):
+        """The text of a public page after its scripts ran, in a throwaway hidden browser: no profile, no sign-ins,
+        nothing clicked or typed. Every request goes through the same public-address check as the other reads."""
+        await asyncio.to_thread(public_url, url)
+        if not self.driver:
+            self.driver = await async_playwright().start()
+        browser = await self.driver.chromium.launch(channel=self.store.settings()["browser_channel"], headless=True, chromium_sandbox=True)
+        try:
+            page = await browser.new_page(accept_downloads=False)
+
+            async def guard(route):
+                try:
+                    if route.request.url.startswith(("https://", "http://")):
+                        await asyncio.to_thread(public_url, route.request.url)
+                    await route.continue_()
+                except (ValueError, OSError):
+                    await route.abort()
+            await page.route("**/*", guard)
+            await page.goto(url, wait_until="domcontentloaded", timeout=30000)
+            await page.wait_for_timeout(wait_ms)
+            return await page.evaluate("() => ({title: document.title, text: document.body.innerText.trim().slice(0, 40000)})")
+        finally:
+            await browser.close()
+
     async def open_site(self, url):
         """Open a site in the app's Chrome and leave it for the user (e.g. to log in to LinkedIn once)."""
         await asyncio.to_thread(public_url, url)

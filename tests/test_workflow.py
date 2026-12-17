@@ -372,19 +372,19 @@ async def test_one_page_rule_trims_skills_until_it_fits(store, monkeypatch):
     tex = "\\documentclass{article}\\begin{document}Hi\\section{TECHNICAL SKILLS}\n\\textbf{Old:}\nA\\par\n\\end{document}"
     save_upload(store, "cv.tex", "latex", tex.encode())
     store.set("settings", {**store.settings(), "tex_main": "main.tex", "skills_start": "\\section{TECHNICAL SKILLS}", "skills_end": "\\end{document}"})
-    pages = iter([1, 2, 2, 1])  # baseline, then three tailored compiles
 
     async def fake_compile(directory, main):
         pdf = directory / "main.pdf"
         pdf.write_bytes(b"%PDF-fake")
-        return pdf, next(pages)
+        text = (directory / main).read_text()
+        return pdf, 2 if "Embedded" in text else 1  # fits once a whole line is gone
     monkeypatch.setattr(documents, "compile_tex", fake_compile)
     job, _ = store.add_job("https://jobs.example.com/1")
     cats = [{"name": "Programming", "items": ["Python", "C++", "Rust"]}, {"name": "Embedded", "items": ["ESP32"]}]
     result = await documents.build_resume(store, job["id"], categories=cats)
-    assert result["pages"] == 1 and result["dropped"] == ["Programming: Rust", "Programming: C++"] and result["warning"] == ""
-    assert result["categories"] == [{"name": "Programming", "items": ["Python"]}, {"name": "Embedded", "items": ["ESP32"]}]
-    assert "\\textbf{Programming:}\nPython\\par" in result["skills_block"] and result["tex_path"].endswith("resume.tex")
+    assert result["pages"] == 1 and result["dropped"] == ["Embedded: ESP32"] and result["warning"] == ""
+    assert result["categories"] == [{"name": "Programming", "items": ["Python", "C++", "Rust"]}]
+    assert "\\textbf{Programming:}\nPython, C++, Rust\\par" in result["skills_block"] and result["tex_path"].endswith("resume.tex")
     assert (store.root / result["tex_path"]).read_text().count("\\textbf{Old:}") == 0
 
 

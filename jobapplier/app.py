@@ -32,6 +32,15 @@ from .workflow import Workflow, fetch_text
 class ImportJobs(BaseModel):
     urls: list[str] = Field(max_length=100)
     mode: Literal["assisted", "advisor", "autonomous"] = "assisted"
+    analyze: bool = False  # the simple view: read and score each link right away
+
+
+class Pasted(BaseModel):
+    text: str = Field(min_length=200, max_length=40000)
+
+
+class Bullets(BaseModel):
+    on: list[str] = Field(max_length=100)  # ids of the reworded bullets to use
 
 
 class Revision(BaseModel):
@@ -202,6 +211,14 @@ def create_app(data_dir=None):
                     asyncio.create_task(logos.ensure_logo(store, company))
                     if body.mode in {"assisted", "autonomous"}:
                         store.setup_questions(company["id"], job["id"])
+                if body.analyze:
+                    if created:
+                        store.update(job["id"], {"undecided": True}, invalidate=False)
+                    if job.get("fit_score") is None and job["status"] in {"new", "saved", "needs_attention", "advised"}:
+                        try:
+                            workflow.start(job["id"], "research")
+                        except ValueError:
+                            pass  # already being read
                 (imported if created else duplicates).append(job["id"])
                 for key in (job["url"], url.split("?")[0].rstrip("/")):  # added from the new-postings panel
                     if found.pop(key, None) is not None:
@@ -299,6 +316,46 @@ def create_app(data_dir=None):
         store.event(None, f"Deleted {job.get('company') or 'a job'} · {job.get('title') or job['url']}.")
         return {"deleted": jid}
 
+    @app.post("/api/jobs/{jid}/keep")
+    async def keep(jid: str):
+        """"Apply" in the simple view: the job moves to your saved list, where its resume and letter are made."""
+        job = store.job(jid)
+        if job["status"] in {"submitting", "submitted", "uncertain", "applied", "rejected", "offer", "preparing"}:
+            raise ValueError("This job is being worked on or is already recorded as applied.")
+        job = store.update(jid, {"status": "saved", "undecided": False, "kept": True, "mode": job.get("mode") or "advisor"}, invalidate=False)
+        store.event(jid, "Saved to apply.")
+        sync_later()
+        return public_job(job)
+
+    @app.post("/api/jobs/{jid}/describe")
+    async def describe(jid: str, body: Pasted):
+        """The description pasted by hand, for pages the app cannot read."""
+        store.update(jid, {"pasted_description": body.text.strip(), "error": ""}, invalidate=False)
+        workflow.start(jid, "research")
+        return {"started": True}
+
+    @app.post("/api/jobs/{jid}/resume")
+    async def tailor_resume(jid: str):
+        if not store.profile().get("verified"):
+            raise ValueError("Verify your profile first; the resume can only use facts from it.")
+        if not latex_source(store)["text"]:
+            raise ValueError("Paste your resume's LaTeX source on the Profile page first; that is what gets tailored.")
+        workflow.start(jid, "resume")
+        return {"started": True}
+
+    @app.post("/api/jobs/{jid}/bullets")
+    async def choose_bullets(jid: str, body: Bullets):
+        """Use these reworded bullets and your own wording for the rest, then rebuild the PDF."""
+        package = dict(store.job(jid).get("package") or {})
+        if not package.get("bullets"):
+            raise ValueError("Tailor the resume first.")
+        if jid in workflow.progress:
+            raise ValueError("Wait for the current run to finish.")
+        package["bullets"] = [{**b, "on": b["id"] in body.on} for b in package["bullets"]]
+        store.update(jid, {"package": package})
+        workflow.start(jid, "rebuild")
+        return {"started": True}
+
     @app.post("/api/jobs/{jid}/research")
     async def research(jid: str):
         workflow.start(jid, "research")
@@ -311,7 +368,7 @@ def create_app(data_dir=None):
         if job["status"] in {"submitted", "applied", "submitting"}:
             raise ValueError("This job is already recorded as applied.")
         job = store.update(jid, {"status": "applied", "mode": job.get("mode") or "manual", "submitted_at": now()[:10],
-                                 "confirmation": "Applied myself", "error": ""}, invalidate=False)
+                                 "confirmation": "Applied myself", "error": "", "undecided": False}, invalidate=False)
         store.event(jid, f"Recorded as applied on {job['submitted_at']}.")
         sync_later()
         return job
@@ -579,12 +636,14 @@ def create_app(data_dir=None):
         allowed = {"provider", "model", "ollama_url", "max_model_calls", "max_output_tokens", "tex_main", "skills_start", "skills_end", "fallback_enabled", "fallback_model", "ollama_context", "ollama_timeout", "effort", "fast_model", "always_letter", "match_enabled", "match_github", "default_mode", "autonomous_daily_cap", "autonomous_delay_minutes",
                    "monitor_minutes", "text_phone", "text_gateway", "text_kinds", "quiet_from", "quiet_to",
                    "sync_enabled", "sync_folder", "sync_minutes", "discover_keywords",
-                   "fit_enabled", "fit_threshold", "reapply_cooldown_days", "followups_enabled"}
+                   "fit_enabled", "fit_threshold", "reapply_cooldown_days", "followups_enabled", "ui_view"}
         if set(changes) - allowed:
             raise ValueError("Unknown settings.")
         settings = {**store.settings(), **changes}
         if settings["provider"] not in {"ollama", "anthropic", "codex"}:
             raise ValueError("Choose Codex, Claude, or Ollama.")
+        if settings["ui_view"] not in {"new", "classic"}:
+            raise ValueError("Choose the new or the classic view.")
         if settings["effort"] not in {"low", "medium", "high"}:
             raise ValueError("Effort must be low, medium, or high.")
         if settings["default_mode"] not in {"assisted", "advisor", "autonomous"} or not all(isinstance(settings[k], bool) for k in ("always_letter", "match_enabled", "match_github")):
