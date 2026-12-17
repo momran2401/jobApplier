@@ -170,3 +170,118 @@ async def test_links_are_read_a_few_at_a_time(store, monkeypatch):
     jobs = [store.add_job(f"https://jobs.example.com/{i}")[0]["id"] for i in range(8)]
     await asyncio.gather(*(wf.run(j, "research") for j in jobs))
     assert peak == wf_module.READERS
+
+
+async def test_scores_show_without_waiting_for_the_sheet_and_share_one_update(store, monkeypatch):
+    synced = []
+
+    class Sheets:
+        async def sync(self):
+            synced.append(1)
+    store.set("settings", {**store.settings(), "sheet_sync_enabled": True})
+
+    async def read(self, jid, model=None, text=None):
+        return None
+    monkeypatch.setattr(Workflow, "research", read)
+    monkeypatch.setattr(wf_module, "SHEET_DELAY", 0.05)
+    wf = Workflow(store, None, Sheets())
+    jobs = [store.add_job(f"https://jobs.example.com/s{i}")[0]["id"] for i in range(5)]
+    await asyncio.gather(*(wf.run(j, "research") for j in jobs))
+    assert synced == [] and wf.progress == {}
+    await asyncio.sleep(0.1)
+    assert synced == [1]
+
+
+def test_ordinary_words_are_not_taken_for_programming_languages():
+    from jobapplier.tailoring import stated
+    for term, text in (("Go", "power strip, go-live"), ("Go", "Go-live support"), ("Spring", "Spring 2027"), ("R", "Backov, R., Omran"),
+                       ("R", "Pellenq, R. J.-M."), ("R", "R. Smith"), ("C", "grade C-; in residence"), ("C", "Built in C++ and C#"),
+                       ("Access", "multi-user access"), ("Teams", "cross-functional teams")):
+        assert not stated(term, text), (term, text)
+    for term, text in (("Go", "Python, Go, Rust"), ("R", "MATLAB, R, Python"), ("C", "ARM assembly and C."), ("C", "C programming"),
+                       ("Spring", "Java (Spring)"), ("Excel", "using Excel, Python"), ("Python", "python scripts"), ("C++", "C/C++")):
+        assert stated(term, text), (term, text)
+
+
+def test_skills_you_asked_for_are_the_last_to_be_cut():
+    cats = [{"name": "Programming", "items": ["Python", "C++", "Filler one", "Filler two"]}, {"name": "Tools", "items": ["Git", "Linux"]},
+            {"name": "Hardware", "items": ["FPGA", "Soldering", "Verilog"]}]
+    dropped = []
+    while any(i not in {"FPGA", "Verilog"} for c in cats for i in c["items"]):
+        cats, item = documents.trim_line(cats, {"fpga", "verilog"})
+        dropped.append(item)
+    assert cats == [{"name": "Hardware", "items": ["FPGA", "Verilog"]}] and dropped[0] == "Tools: Git, Linux"
+
+
+def test_arranging_skills_loses_nothing_and_invents_nothing():
+    cats = [{"name": "Programming", "items": ["Python", "Linux"]}]
+    out = tailoring.arranged([{"name": "Digital Design", "items": ["Verilog", "Invented"]}, {"name": "Code", "items": ["python"]}], cats, ["Verilog", "spectrum analyzers"])
+    items = [i for c in out for i in c["items"]]
+    assert sorted(items) == ["Linux", "Python", "Spectrum analyzers", "Verilog"]
+
+
+TAILORED = {"categories": [{"name": "Programming", "items": ["Python"]}], "bullets": [], "tailoring_summary": "x"}
+POSTING = "We need Python, MATLAB, ESP32 and Verilog. " * 15
+
+
+@latex
+async def test_profile_keywords_always_reach_the_resume_and_can_be_changed(store, monkeypatch):
+    """The AI leaves the posting's keywords out; the app puts them in anyway, then follows requests and reports honestly."""
+    seen = []
+
+    async def answer(self, task, data, stable=None, **kw):
+        seen.append((task, data))
+        if task.startswith(tailoring.REVISE_TASK[:40]):
+            return {"reply": "", "add_skills": ["Verilog", "Kubernetes"], "remove_skills": ["MATLAB"], "categories": [], "bullets": []}
+        if task == tailoring.PLACE_TASK:
+            raise ValueError("out of credits")
+        return TAILORED
+    monkeypatch.setattr(ai.Model, "json", answer)
+    wf = Workflow(store, None, None)
+    jid = store.add_job("https://jobs.example.com/kw")[0]["id"]
+    store.update(jid, {"description": POSTING, "keywords": ["Python", "MATLAB", "ESP32", "Verilog"], "status": "saved"})
+    await wf.run(jid, "resume")
+    p = store.job(jid)["package"]
+    assert p["ats"]["found"] == ["Python", "MATLAB", "ESP32"] and p["ats"]["gaps"] == ["Verilog"] and p["resume"]["pages"] == 1
+    store.update(jid, {"resume_request": {"text": "I know Verilog, add it. Drop MATLAB", "add": []}})
+    await wf.run(jid, "revise")
+    job = store.job(jid)
+    assert job["error"] == "" and "Verilog" in job["package"]["ats"]["found"] and "MATLAB" not in job["package"]["ats"]["found"]
+    said = job["package"]["chat"][-1]["app"]
+    assert "Added Verilog." in said and "Took off MATLAB." in said and "Kubernetes isn't in your profile" in said
+    await wf.run(jid, "resume")  # tailoring again keeps what you asked for
+    again = store.job(jid)["package"]["ats"]["found"]
+    assert "Verilog" in again and "MATLAB" not in again
+
+
+async def test_match_score_is_the_average_of_the_ais_that_answer(store, monkeypatch):
+    async def answer(self, task, data, stable=None, **kw):
+        if self.only == "codex":
+            raise ValueError("Your ChatGPT limit is used up until 6:59 PM.")
+        return {"score": {"claude": 4.0, "gemini": 3.5}[self.only], "requirements": [], "summary": self.only}
+    monkeypatch.setattr(ai.Model, "json", answer)
+    monkeypatch.setattr(wf_module, "TOOLS", {k: lambda: "/usr/bin/x" for k in ("codex", "claude", "gemini")})
+    store.set("settings", {**store.settings(), "provider": "claude", "model": "claude-opus-5-5"})
+    wf = Workflow(store, None, None)
+    jid = store.add_job("https://jobs.example.com/avg")[0]["id"]
+    store.update(jid, {"description": POSTING})
+    await wf.run(jid, "score")
+    job = store.job(jid)
+    assert job["fit_score"] == 3.8 and job["fit"]["summary"] == "claude"
+    assert [(s["name"], s["score"]) for s in job["fit"]["scores"]] == [("Claude", 4.0), ("ChatGPT", None), ("Gemini", 3.5)]
+    assert "6:59 PM" in job["fit"]["scores"][1]["error"]
+
+
+def test_clicking_a_keyword_you_have_saves_it_to_the_profile(tmp_path, monkeypatch):
+    from jobapplier.app import create_app
+    with TestClient(create_app(tmp_path), base_url="http://127.0.0.1") as client:
+        client.headers["x-workspace-token"] = client.get("/api/bootstrap").json()["token"]
+        s = Store(tmp_path)
+        s.save_profile_text(PROFILE, "seed")
+        jid = s.add_job("https://jobs.example.com/click")[0]["id"]
+        s.update(jid, {"keywords": ["Verilog", "MATLAB"], "package": {"resume_at": "x"}})
+        monkeypatch.setattr(Workflow, "start", lambda self, j, op: None)
+        assert client.post(f"/api/jobs/{jid}/revise", json={"add": ["Cobol"]}).status_code >= 400
+        assert client.post(f"/api/jobs/{jid}/revise", json={"add": ["Verilog", "MATLAB"]}).status_code == 200
+        text = s.profile_text()
+        assert "- Verilog" in text and text.count("MATLAB") == 1

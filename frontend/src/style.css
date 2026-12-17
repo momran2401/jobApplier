@@ -592,6 +592,11 @@ pre.tex { max-height: 320px; }
 .simple .main { padding-bottom: 80px; }
 .paste { padding-bottom: 48px; }
 .paste h1 { font: 400 56px/1.05 var(--serif); letter-spacing: -.025em; }
+.paste-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px 24px; flex-wrap: wrap; }
+.paste-many { margin-top: 24px; border: 1px solid var(--line-2); border-radius: 18px; background: var(--raised); overflow: hidden; }
+.paste-many:focus-within { border-color: rgba(var(--ink), .45); }
+.paste-many textarea { display: block; border: 0; border-radius: 0; background: none; padding: 18px 20px; font: 13px/1.8 var(--mono); min-height: 170px; max-height: 50vh; }
+.paste-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px 12px 20px; border-top: 1px solid var(--line); }
 .paste-box { display: flex; align-items: center; gap: 14px; margin-top: 24px; padding: 12px 14px 12px 20px; border: 1px solid var(--line-2); border-radius: 18px; background: var(--raised); color: var(--muted); }
 .paste-box:focus-within { border-color: rgba(var(--ink), .45); }
 .paste-box textarea { flex: 1; min-width: 0; border: 0; background: none; padding: 6px 0; font-size: 16px; resize: none; field-sizing: content; max-height: 160px; }
@@ -617,6 +622,21 @@ pre.tex { max-height: 320px; }
 .keywords .can { color: var(--amber); }
 .keywords .no { border-style: dashed; color: var(--muted); }
 .keywords .sub-text { margin-top: 10px; }
+.keywords .skill-cloud button { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: 99px; font-size: 12px; background: none; border: 1px solid var(--line-2); cursor: pointer; }
+.keywords .skill-cloud button.no { border-style: dashed; }
+.keywords .skill-cloud button:hover:not(:disabled) { border-color: currentColor; }
+.keywords .skill-cloud button.picked { border-style: solid; border-color: currentColor; background: color-mix(in oklab, currentColor 12%, transparent); color: var(--text); }
+.ai-scores { margin-top: 12px; display: grid; gap: 4px; font-size: 13px; }
+.ai-scores > div { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 10px; align-items: baseline; }
+.score-again { display: inline-flex; align-items: center; gap: 6px; margin-top: 12px; font-size: 12.5px; }
+.change-box .turn { padding: 12px 0; border-top: 1px solid var(--line); }
+.change-box .turn .you { font-weight: 600; margin-bottom: 4px; }
+.change-box .turn p { overflow-wrap: anywhere; }
+.change-box .ask { position: relative; margin-top: 12px; }
+.change-box .ask textarea { padding-right: 56px; min-height: 64px; }
+.change-box .round-send { position: absolute; right: 10px; bottom: 10px; width: 36px; height: 36px; padding: 0; border-radius: 50%; display: grid; place-items: center; }
+.scorer { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 12px; align-items: baseline; padding: 6px 0; }
+.scorer p { margin: 0; }
 .change { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 12px; padding: 12px 0; border-top: 1px solid var(--line); cursor: pointer; }
 .change input { margin-top: 5px; }
 .change .new, .change .old { display: block; }

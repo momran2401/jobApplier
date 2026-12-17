@@ -16,7 +16,18 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import followups, logos
 from . import profile as profiledoc
-from .ai import codex_path, local_base, model_list, ollama_models, start_ollama
+from .ai import (
+    HOSTED,
+    TOOLS,
+    claude_path,
+    codex_path,
+    gemini_path,
+    local_base,
+    model_list,
+    ollama_models,
+    signed_in,
+    start_ollama,
+)
 from .browser import Browser
 from .discover import find_new
 from .documents import MAX_FILE, latex_source, save_latex_source, save_upload
@@ -25,6 +36,7 @@ from .networking import Networking
 from .security import save_secret, secret
 from .store import Store, normalize_company, now
 from .sync import Sync
+from .tailoring import supported
 from .tracker import FIELDS, SCRIPT, Tracker
 from .workflow import Workflow, fetch_text
 
@@ -41,6 +53,11 @@ class Pasted(BaseModel):
 
 class Bullets(BaseModel):
     on: list[str] = Field(max_length=100)  # ids of the reworded bullets to use
+
+
+class ResumeChange(BaseModel):
+    text: str = Field(default="", max_length=2000)  # a request in your own words
+    add: list[str] = Field(default=[], max_length=30)  # keywords clicked in the keyword panel
 
 
 class Revision(BaseModel):
@@ -196,7 +213,8 @@ def create_app(data_dir=None):
                 "discovered": store.get("discovered", {}), "discover_last": store.get("discover_last"),
                 "capabilities": {"latex": tool_available("latex", lambda: shutil.which("tectonic") or shutil.which("pdflatex")),
                                  "anthropic_key": bool(secret("anthropic_key")), "sync_passphrase": bool(secret("sync_passphrase")),
-                                 "codex": tool_available("codex", codex_path), "tracker_connected": sheets.connected()}}
+                                 "codex": tool_available("codex", codex_path), "claude": tool_available("claude", claude_path),
+                                 "gemini": tool_available("gemini", gemini_path), "tracker_connected": sheets.connected()}}
 
     @app.post("/api/jobs")
     async def import_jobs(body: ImportJobs):
@@ -354,6 +372,40 @@ def create_app(data_dir=None):
         package["bullets"] = [{**b, "on": b["id"] in body.on} for b in package["bullets"]]
         store.update(jid, {"package": package})
         workflow.start(jid, "rebuild")
+        return {"started": True}
+
+    @app.post("/api/jobs/{jid}/revise")
+    async def revise_resume(jid: str, body: ResumeChange):
+        """Change the tailored resume: add clicked keywords or follow a typed request. A clicked keyword your profile
+        doesn't have is you saying you have it, so it is saved to your profile's Skills too."""
+        job = store.job(jid)
+        text, add = body.text.strip(), [a.strip() for a in body.add if a.strip()]
+        if not text and not add:
+            raise ValueError("Type what to change, or pick keywords to add.")
+        if not (job.get("package") or {}).get("resume_at"):
+            raise ValueError("Tailor the resume first.")
+        if jid in workflow.progress:
+            raise ValueError("Wait for the current run to finish.")
+        if set(add) - set(job.get("keywords") or []):
+            raise ValueError("Pick keywords from this posting.")
+        profile = store.profile_text()
+        new = [a for a in add if not supported(a, profile)]
+        if new:
+            changed, count = profiledoc.append(profile, {"Skills": ["- " + ", ".join(new)]})
+            if count:
+                store.save_profile_text(changed, reason="keywords")
+                store.event(jid, "Added to your profile's skills: " + ", ".join(new) + ".")
+        store.update(jid, {"resume_request": {"text": text, "add": add}}, invalidate=False)
+        workflow.start(jid, "revise")
+        return {"started": True}
+
+    @app.post("/api/jobs/{jid}/score")
+    async def score_again(jid: str):
+        """Score the stored posting again with every AI chosen in Settings, without reading the page again."""
+        if len(store.job(jid).get("description") or "") < 200:
+            workflow.start(jid, "research")
+        else:
+            workflow.start(jid, "score")
         return {"started": True}
 
     @app.post("/api/jobs/{jid}/research")
@@ -636,12 +688,18 @@ def create_app(data_dir=None):
         allowed = {"provider", "model", "ollama_url", "max_model_calls", "max_output_tokens", "tex_main", "skills_start", "skills_end", "fallback_enabled", "fallback_model", "ollama_context", "ollama_timeout", "effort", "fast_model", "always_letter", "match_enabled", "match_github", "default_mode", "autonomous_daily_cap", "autonomous_delay_minutes",
                    "monitor_minutes", "text_phone", "text_gateway", "text_kinds", "quiet_from", "quiet_to",
                    "sync_enabled", "sync_folder", "sync_minutes", "discover_keywords",
-                   "fit_enabled", "fit_threshold", "reapply_cooldown_days", "followups_enabled", "ui_view"}
+                   "fit_enabled", "fit_threshold", "reapply_cooldown_days", "followups_enabled", "ui_view", "fast_mode", "backup_ai", "score_with"}
         if set(changes) - allowed:
             raise ValueError("Unknown settings.")
         settings = {**store.settings(), **changes}
-        if settings["provider"] not in {"ollama", "anthropic", "codex"}:
-            raise ValueError("Choose Codex, Claude, or Ollama.")
+        if settings["provider"] not in {"ollama", *HOSTED}:
+            raise ValueError("Choose ChatGPT, Claude, or Ollama.")
+        if settings["backup_ai"] not in {"", *HOSTED}:
+            raise ValueError("Choose ChatGPT or Claude as the backup, or none.")
+        if not isinstance(settings["score_with"], list) or set(settings["score_with"]) - set(TOOLS):
+            raise ValueError("Choose ChatGPT, Claude or Gemini for the match score.")
+        if not isinstance(settings["fast_mode"], bool):
+            raise ValueError("Fast mode is an on/off switch.")
         if settings["ui_view"] not in {"new", "classic"}:
             raise ValueError("Choose the new or the classic view.")
         if settings["effort"] not in {"low", "medium", "high"}:
@@ -700,8 +758,13 @@ def create_app(data_dir=None):
             raise ValueError("Ollama could not be started. Install it from ollama.com, then try again.")
         return {"models": await ollama_models(settings)}
 
+    @app.get("/api/ai/status")
+    async def ai_status(provider: Literal["ollama", "anthropic", "codex", "claude", "gemini"]):
+        ready, message = await signed_in(provider)
+        return {"ready": ready, "message": message}
+
     @app.get("/api/models")
-    async def models(provider: Literal["ollama", "anthropic", "codex"] | None = None):
+    async def models(provider: Literal["ollama", "anthropic", "codex", "claude", "gemini"] | None = None):
         settings = store.settings()
         return await model_list({**settings, "provider": provider or settings["provider"]})
 

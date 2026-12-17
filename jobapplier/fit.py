@@ -59,6 +59,31 @@ def _text(value, n=300):
     return re.sub(r"\s+", " ", str(value or "")).strip()[:n]
 
 
+def decide(score, hard_stops):
+    if score is None:
+        return "consider"
+    if hard_stops:
+        return "skip" if score < APPLY_AT else "consider"  # a blocker on a strong fit is worth a look, not a silent skip
+    return "apply" if score >= APPLY_AT else "consider" if score >= CONSIDER_AT else "skip"
+
+
+def combine(reports):
+    """One report from several AIs' reports: [(name, report)], your main AI first. The score is the plain average of
+    those that answered; the details (requirements, gaps, summary) are the first one's. Each score is kept in `scores`."""
+    scores = [{"name": n, "score": r.get("score"), "summary": r.get("summary", ""), "error": r.get("error", "")} for n, r in reports]
+    answered = [(n, r) for n, r in reports if r.get("score") is not None]
+    if not answered:
+        return {**reports[0][1], "scores": scores}
+    base = dict(answered[0][1])
+    stops = list(base["hard_stops"])
+    for name, r in answered[1:]:
+        if not stops and r["hard_stops"]:  # only one of them saw a blocker: show it, and say who
+            stops = [f"{s} (according to {name})" for s in r["hard_stops"]]
+    score = round(sum(r["score"] for _, r in answered) / len(answered) + 1e-9, 1)
+    decision = decide(score, stops)
+    return {**base, "score": score, "hard_stops": stops, "decision": decision, "label": DECISIONS[decision], "scores": scores}
+
+
 def shape(found, requirements_fallback=None):
     """The model's answer, validated and with the rules applied. Always returns a complete report."""
     rows = []
@@ -92,12 +117,7 @@ def shape(found, requirements_fallback=None):
     hard_stops = strings("hard_stops", 5)
     gaps = [{"requirement": _text(g.get("requirement"), 120), "risk": _text(g.get("risk")), "mitigation": _text(g.get("mitigation"))}
             for g in (found.get("gaps") or []) if isinstance(g, dict) and _text(g.get("requirement"))][:8]
-    if score is None:
-        decision = "consider"
-    elif hard_stops:
-        decision = "skip" if score < APPLY_AT else "consider"  # a blocker on a strong fit is worth a look, not a silent skip
-    else:
-        decision = "apply" if score >= APPLY_AT else "consider" if score >= CONSIDER_AT else "skip"
+    decision = decide(score, hard_stops)
     return {"score": score, "decision": decision, "label": DECISIONS[decision], "requirements": rows, "dropped": dropped,
             "gaps": gaps, "hard_stops": hard_stops, "soft_gaps": strings("soft_gaps", 8), "summary": _text(found.get("summary"), 300),
             "scored_at": now(), "apply_at": APPLY_AT, "consider_at": CONSIDER_AT}

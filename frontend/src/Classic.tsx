@@ -105,8 +105,8 @@ export default function Classic() {
     await api('/submit', 'POST', {ids: approved});
     setSelected([]);
   };
-  const aiOk = s.provider === 'ollama' || (s.provider === 'codex' ? caps.codex : caps.anthropic_key);
-  const aiLabel = s.provider === 'codex' ? (caps.codex ? 'ChatGPT · Codex' : 'Codex not installed') : s.provider === 'anthropic' ? (caps.anthropic_key ? s.model : 'API key needed') : s.model || 'Ollama';
+  const aiOk = s.provider === 'ollama' || (s.provider === 'codex' ? caps.codex : s.provider === 'claude' ? caps.claude : s.provider === 'gemini' ? caps.gemini : caps.anthropic_key);
+  const aiLabel = s.provider === 'codex' ? (caps.codex ? 'ChatGPT · Codex' : 'Codex not installed') : s.provider === 'claude' ? (caps.claude ? 'Claude plan' : 'Claude Code not installed') : s.provider === 'gemini' ? (caps.gemini ? 'Gemini' : 'Gemini not installed') : s.provider === 'anthropic' ? (caps.anthropic_key ? s.model : 'API key needed') : s.model || 'Ollama';
   const firstName = state.profile.identity?.first_name;
   const summary = tracker
     ? <>You have <Em n={actionJobs.length} tone="amber"/> needing action, <Em n={questions.length} tone="amber"/> to answer, and <Em n={held.length} tone="amber"/> waiting on a referral.</>

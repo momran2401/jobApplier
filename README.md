@@ -12,7 +12,7 @@ forms in its own Chrome window, and submits only after you approve. It tracks ev
 Sheet, watches your inbox for employer replies, and builds a networking list with evidence-backed first-message drafts you send yourself.
 
 Everything stays local: your data in `data/`, passwords and the sheet link in your Mac's Keychain. The AI runs
-through your ChatGPT Plus login (Codex), a Claude API key, or a local model with Ollama.
+through your ChatGPT Plus login (Codex), your Claude plan login (Claude Code), your Google login (Gemini, through the Antigravity CLI), a Claude API key, or a local model with Ollama.
 
 ## Install
 
@@ -47,6 +47,10 @@ The app opens in the **new view**: paste one link or a list, and each job gets a
 keyword percentage. Open a job and choose **Apply** or **Don't apply**. Apply saves it and offers **Tailor my resume**
 (always one page when your master is, with every reworded bullet shown and reversible) and **Generate cover letter**. You apply on the
 company's site and click **Mark as applied**. If a site blocks reading, paste the description instead.
+
+Posting keywords that your profile has always go on the tailored resume, if they fit on one page. Under **Posting keywords**,
+click any that are missing to add them; one your profile doesn't have is saved there too, since you are saying you have it.
+Use the **Change something** box for anything else, in your own words.
 
 The **classic view** keeps everything else: form filling, autonomous mode, tracker, companies, networking and all
 settings. Switch under **Settings > View**; both use the same data.

@@ -25,8 +25,11 @@ RESUME_TASK = """Tailor this resume to the job. It must stay on one page. Return
 categories: array of {name, items} for the TECHNICAL SKILLS section: exactly 4 categories, each with 5 to 8
   items that fit on one line (under 90 characters with its name). Pick only what matters for this posting, most relevant category and item first (the last items are cut if
   the page runs over). Use the posting's spelling when the profile supports the same skill. Short names such as
-  "Python" or "PCB design", never sentences. `usable_keywords` are posting terms the profile backs up and the resume
-  is missing: include each one that is a real skill, in the posting's spelling, or work it into a bullet. Only skills the profile states. No spoken languages.
+  "Python" or "PCB design", never sentences. Every one of `required_skills` must appear as an item, spelled exactly
+  as given: the candidate has them and the posting asks for them. Never include `left_out`. Only skills the profile
+  states. No spoken languages.
+other_meaning: array of {term, profile, posting}: only `required_skills` that are an abbreviation standing for one
+  thing in the profile and clearly a different thing in the posting, with what each stands for. Usually empty.
 bullets: array of {id, proposed, reason} for the experience bullets worth rewording for this job, usually 3 to 6 of
   them. Leave out bullets that are already good. Rules for `proposed`:
   - Same facts, same numbers, same scope. Reorder or reword so the part this employer cares about comes first, and
@@ -50,9 +53,19 @@ def flat(text):
     return re.sub(r"\s+", " ", unicodedata.normalize("NFKC", str(text or "")).lower().replace("’", "'"))
 
 
+# Skills that are also ordinary words, terms or initials: "go-live", "Spring 2027", "R. Smith", "access to". These
+# count only with the skill's own capitals and where the next characters don't show it is the ordinary word.
+AMBIGUOUS = {"go", "r", "c", "spring", "swift", "rust", "rest", "express", "access", "word", "teams", "chef", "excel"}
+
+
 def stated(term, text):
     """The term itself (or its plural or singular) is in the text, on word boundaries. No synonyms: this decides
     what may be claimed, and most trackers match the literal word."""
+    if flat(term).strip() in AMBIGUOUS:
+        word, raw = str(term).strip(), unicodedata.normalize("NFKC", str(text or ""))
+        word = word[:1].upper() + word[1:]
+        after = r"(?![A-Za-z0-9+#-]|\.\s*,|\.\s*[A-Z]\.|\s+\d{4}" + (r"|\.\s+[A-Z][a-z]" if len(word) == 1 else "") + ")"
+        return bool(re.search(r"(?<![A-Za-z0-9+#-])" + re.escape(word) + after, raw))
     term, text = flat(term).strip(), flat(text)
     if not term:
         return False
@@ -95,7 +108,72 @@ def ats(keywords, resume_text, profile=""):
             "addable": [k for k in missing if supported(k, profile)], "gaps": [k for k in missing if not supported(k, profile)]}
 
 
-def clean_categories(found, profile, keywords=()):
+PLACE_TASK = """Sort skills into a resume's TECHNICAL SKILLS section. Return JSON {categories: array of {name, items}}: at most 4
+categories with short names, under 90 characters per line where possible. Keep the current categories and items, and
+put each of `add` where a hardware or software recruiter would look for it. Rename a category if its content changed.
+Most relevant to the posting's keywords first. Copy every skill exactly as written; add nothing else."""
+
+REVISE_TASK = """The candidate asks for a change to a resume that is already tailored to a job. Do what they ask and nothing
+more. Return JSON:
+reply: one or two plain sentences, only to answer a question or to say what you could not do and why. Empty otherwise;
+  the app itself reports what changed.
+add_skills: skills to add to TECHNICAL SKILLS, short names, in the posting's spelling where it has one. If the request
+  is general ("add what's implied", "the hardware stuff"), choose the ones the profile or the resume clearly supports.
+remove_skills: skills to take off, exactly as written in `categories`.
+categories: the complete new section as an array of {name, items}, at most 4, only if the candidate wants skills
+  moved, renamed or reordered; otherwise [].
+bullets: array of {id, proposed, reason} for bullets to reword, only if the request needs it. Each bullet shows your
+  source `text` and the `current` wording. Rules: same facts and numbers as `text`, nothing invented, at most
+  `max_characters`, every <<n:label>> marker kept once. To go back to the original, return `text` unchanged.
+What the candidate says about themselves in the request or in `earlier_requests` is true and may be used. Never invent
+anything else. Plain, natural wording: no buzzwords, no em dashes."""
+
+
+def place(categories, add, remove=()):
+    """`categories` with `add` in it and `remove` out of it, without AI: new skills go where there is most room."""
+    gone = {flat(r) for r in remove}
+    out = [{"name": c["name"], "items": [i for i in c["items"] if flat(i) not in gone]} for c in categories]
+    out = [c for c in out if c["items"]]
+    for skill in missing_skills(out, add):
+        room = min(out, key=lambda c: len(c["name"]) + len(", ".join(c["items"])), default=None)
+        if room is None or len(out) < MAX_CATEGORIES and len(room["items"]) >= 8:
+            out.append({"name": "Other Skills", "items": [skill]})
+        else:
+            room["items"].insert(0, skill)
+    return out
+
+
+def missing_skills(categories, wanted):
+    """The wanted skills that are not an item of the section yet."""
+    have = {flat(i) for c in categories for i in c["items"]}
+    return [display(w) for w in wanted if flat(display(w)) not in have]
+
+
+def arranged(found, categories, add):
+    """The model's arrangement of `categories` plus `add`: nothing lost, nothing it made up."""
+    allowed = {flat(i): i for i in [*(i for c in categories for i in c["items"]), *map(display, add)]}
+    out, seen = [], set()
+    for c in found if isinstance(found, list) else []:
+        items = []
+        for i in (c.get("items") or []) if isinstance(c, dict) else []:
+            key = flat(display(i))
+            if key in allowed and key not in seen:
+                seen.add(key)
+                items.append(allowed[key])
+        if items and str(c.get("name") or "").strip():
+            out.append({"name": str(c["name"]).strip()[:40], "items": items})
+    if not out or len(out) > MAX_CATEGORIES:
+        return place(categories, add)
+    return place(out, allowed.values())
+
+
+def display(skill):
+    """A skill the way the section prints it."""
+    skill = plain_ascii(re.sub(r"\s+", " ", str(skill)).strip(" .,;"))
+    return skill[0].upper() + skill[1:] if skill[:1].islower() and skill not in LOWERCASE_NAMES else skill
+
+
+def clean_categories(found, profile, keywords=(), keep=()):
     """At most MAX_SKILLS skills the profile states, in the model's order but with the posting's keywords first, so
     they are the last to be cut. Returns (categories, skills left out)."""
     out, seen, refused = [], set(), []
@@ -104,9 +182,7 @@ def clean_categories(found, profile, keywords=()):
             continue
         items = []
         for item in c.get("items") or []:
-            item = plain_ascii(re.sub(r"\s+", " ", str(item)).strip(" .,;"))
-            if item[:1].islower() and item not in LOWERCASE_NAMES:
-                item = item[0].upper() + item[1:]
+            item = display(item)
             if not item or flat(item) in seen:
                 continue
             if len(item) > 40 or not supported(item, profile):
@@ -117,8 +193,13 @@ def clean_categories(found, profile, keywords=()):
         if items:
             items.sort(key=lambda i: not any(stated(k, i) for k in keywords))
             out.append({"name": str(c["name"]).strip(), "items": items})
+    kept = {flat(display(k)) for k in keep}
     while sum(len(c["items"]) for c in out) > MAX_SKILLS:
-        max(out, key=lambda c: len(c["items"]))["items"].pop()
+        c = max(out, key=lambda c: sum(flat(i) not in kept for i in c["items"]))
+        spare = [i for i in c["items"] if flat(i) not in kept]
+        if not spare:
+            break
+        c["items"].remove(spare[-1])
     return out, refused
 
 

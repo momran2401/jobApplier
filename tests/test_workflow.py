@@ -1209,7 +1209,7 @@ def test_sync_settles_and_carries_documents(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_stop_marks_progress_stopping_and_does_not_wait_for_the_sheet(store):
+async def test_stop_marks_progress_stopping_and_does_not_wait_for_the_sheet(store, monkeypatch):
     """The Stop button must clear the dashboard right away: the entry shows as stopping at once and the
     tracker-sheet sync that normally follows a run happens in the background, not on the stop path."""
     class Sheets:
@@ -1217,6 +1217,8 @@ async def test_stop_marks_progress_stopping_and_does_not_wait_for_the_sheet(stor
         async def sync(self):
             Sheets.calls += 1
             await asyncio.sleep(3600)
+    from jobapplier import workflow as wf_module
+    monkeypatch.setattr(wf_module, "SHEET_DELAY", 0)
     wf = Workflow(store, type("B", (), {"lock": asyncio.Lock()})(), Sheets())
     store.set("settings", {**store.settings(), "sheet_sync_enabled": True})
     job, _ = store.add_job("https://jobs.example.com/slow")
@@ -1232,7 +1234,7 @@ async def test_stop_marks_progress_stopping_and_does_not_wait_for_the_sheet(stor
     await asyncio.wait_for(asyncio.gather(wf.tasks[job["id"]], return_exceptions=True), 1)
     assert job["id"] not in wf.progress
     assert store.job(job["id"])["status"] == "needs_attention" and "Paused" in store.job(job["id"])["error"]
-    await asyncio.sleep(0)
+    await asyncio.sleep(0.05)
     assert Sheets.calls == 1
 
 

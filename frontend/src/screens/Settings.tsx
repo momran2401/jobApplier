@@ -2,7 +2,7 @@ import {useState} from 'react';
 import {Check, KeyRound, Play, RefreshCw} from 'lucide-react';
 import {api, Obj, PanelProps} from '../api';
 import {Button, PageHead, Panel} from '../ui';
-import {ViewSwitch} from './SimpleSettings';
+import {AiStatus, AIS, defaultModel, ViewSwitch} from './SimpleSettings';
 import {Tracker} from './Tracker';
 
 const KEYS = ['default_mode', 'always_letter', 'match_enabled', 'match_github', 'fit_enabled', 'fit_threshold', 'reapply_cooldown_days', 'followups_enabled', 'sync_enabled', 'sync_folder', 'sync_minutes', 'discover_keywords', 'autonomous_daily_cap', 'autonomous_delay_minutes', 'monitor_minutes', 'text_phone', 'text_gateway', 'text_kinds', 'quiet_from', 'quiet_to', 'provider', 'model', 'effort', 'fallback_enabled', 'fallback_model', 'fast_model', 'ollama_context', 'ollama_timeout', 'ollama_url',
@@ -67,8 +67,8 @@ export function Settings({state, run, busy}: PanelProps) {
     </Panel>
     <Panel title="AI connection" sub="Claude receives the relevant profile and page content. Ollama stays on this Mac.">
       <div className="form-grid">
-        <label className="field">Provider<select value={s.provider} onChange={e => setS({...s, provider: e.target.value, model: {anthropic: 'claude-sonnet-5-5', codex: 'default'}[e.target.value] || s.fallback_model})}>
-          <option value="codex">ChatGPT · Codex (Plus login)</option><option value="anthropic">Claude · API key</option><option value="ollama">Ollama · Local</option></select></label>
+        <label className="field">Provider<select value={s.provider} onChange={e => setS({...s, provider: e.target.value, model: defaultModel(e.target.value, s.fallback_model)})}>
+          {AIS.map(([v, t]) => <option key={v} value={v}>{t}</option>)}<option value="ollama">Ollama · Local</option></select></label>
         <label className="field">Model<input list="model-list" value={s.model} onChange={e => set('model', e.target.value)} placeholder="Choose or enter a model"/>
           <datalist id="model-list">{models.map(m => <option key={m} value={m}/>)}</datalist></label>
         {s.provider !== 'ollama' && <label className="field">Effort<select value={s.effort} onChange={e => set('effort', e.target.value)}>
@@ -84,6 +84,8 @@ export function Settings({state, run, busy}: PanelProps) {
           {' '}It uses your ChatGPT sign-in (run <code>codex login</code> once in Terminal) and draws from your Plus allowance. Model “default” is Codex’s own choice.
           If the plan limit runs out, text tasks continue on the local model and form filling pauses.</p>
       </div>}
+      {s.provider === 'gemini' && <div className="inset"><AiStatus provider="gemini"/><p className="small muted">Uses your Google sign-in through Google’s Antigravity CLI, and draws from that account’s limits.</p></div>}
+      {s.provider === 'claude' && <div className="inset"><AiStatus provider="claude"/><p className="small muted">Uses your Claude plan’s sign-in through Claude Code, and draws from that plan’s limits.</p></div>}
       {s.provider === 'anthropic' && <div className="inset key-box">
         <label className="field"><span><KeyRound size={13}/> Anthropic API key {state.capabilities.anthropic_key && <b className="ok-text">· Stored</b>}</span>
           <input type="password" autoComplete="off" value={key} onChange={e => setKey(e.target.value)} placeholder="Stored securely in macOS Keychain"/></label>

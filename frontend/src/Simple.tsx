@@ -14,7 +14,9 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const readTheme = () => {try {return localStorage.getItem('theme') === 'dark' ? 'dark' : 'light';} catch {return 'light';}};
 
 /** Every link in pasted text, whatever surrounds it. */
-const linksIn = (text: string) => [...new Set((text.match(/https?:\/\/[^\s<>"']+/g) || []).map(u => u.replace(/[),.;\]]+$/, '')))];
+const linksIn = (text: string) => [...new Set((text.replace(/[,;|]+(?=https?:\/\/|www\.)/gi, ' ').match(/(?:https?:\/\/|\bwww\.)[^\s<>"']+/gi) || [])
+  .map(u => u.replace(/[),.;\]]+$/, '')).map(u => /^www\./i.test(u) ? 'https://' + u : u))];
+const BATCH = 100;  // links per request, the server's limit
 
 /** Which list a job belongs to. Works for jobs added in the classic view too. */
 export function stageOf(j: Obj, progress?: Obj): 'decide' | 'saved' | 'applied' {
@@ -27,7 +29,7 @@ export function stageOf(j: Obj, progress?: Obj): 'decide' | 'saved' | 'applied' 
 export default function Simple() {
   const lastState = useRef('');
   const [state, setState] = useState<Obj | null>(null), [screen, setScreen] = useState('jobs'), [tab, setTab] = useState<string>('decide');
-  const [theme, setTheme] = useState(readTheme), [links, setLinks] = useState(''), [query, setQuery] = useState('');
+  const [theme, setTheme] = useState(readTheme), [links, setLinks] = useState(''), [many, setManyState] = useState(() => {try {return localStorage.getItem('paste') === 'many';} catch {return false;}}), [query, setQuery] = useState('');
   const [detail, setDetail] = useState<string | null>(null), [busy, setBusy] = useState(''), [notice, setNotice] = useState(''), [error, setError] = useState('');
   const [removing, setRemoving] = useState<{id: string, name: string}[]>([]);
   const timers = useRef<Record<string, number>>({});
@@ -62,11 +64,17 @@ export default function Simple() {
   if (!state) return <div className="boot"><div className="boot-core"><img src="/favicon.svg" alt="" className="boot-mark"/><h2>Loading</h2>
     {error ? <p className="error-text">{error}</p> : <LoaderCircle className="spin"/>}</div></div>;
 
+  const setMany = (on: boolean) => {setManyState(on); try {localStorage.setItem('paste', on ? 'many' : 'one');} catch {/* private mode */}};
+  const found = linksIn(links);
   const add = (text: string) => {
     const urls = linksIn(text);
     if (!urls.length) {setError('No link found. Paste the full address, starting with https://'); return;}
     run('add', async () => {
-      const r = await api('/jobs', 'POST', {urls, mode: 'advisor', analyze: true});
+      const r: Obj = {imported: [], duplicates: [], errors: []};
+      for (let i = 0; i < urls.length; i += BATCH) {
+        const part = await api('/jobs', 'POST', {urls: urls.slice(i, i + BATCH), mode: 'advisor', analyze: true});
+        for (const k of ['imported', 'duplicates', 'errors']) r[k].push(...part[k]);
+      }
       setLinks(''); setTab('decide');
       if (r.errors.length) setError(r.errors.map((e: Obj) => `${e.url}: ${e.error}`).join(' '));
       const parts = [r.imported.length && `Scoring ${plural(r.imported.length, 'job')}.`, r.duplicates.length && `${plural(r.duplicates.length, 'link')} already in your list.`].filter(Boolean);
@@ -109,13 +117,27 @@ export default function Simple() {
 
       {screen === 'jobs' && <div className="dash">
         <form className="paste" onSubmit={e => {e.preventDefault(); add(links);}}>
-          <h1><label htmlFor="links">Paste a job link</label></h1>
-          <div className="paste-box"><Link2 size={18}/>
-            <textarea id="links" autoFocus rows={1} value={links} disabled={busy === 'add'} placeholder="One link or a whole list. Scoring starts as soon as you paste."
+          <div className="paste-head"><h1><label htmlFor="links">{many ? 'Paste your job links' : 'Paste a job link'}</label></h1>
+            <div className="segmented" role="group" aria-label="How many links">{[[false, 'One'], [true, 'Several']].map(([v, t]) =>
+              <button type="button" key={String(v)} className={many === v ? 'on' : ''} aria-pressed={many === v} onClick={() => {setMany(v as boolean); document.getElementById('links')?.focus();}}>{t}</button>)}</div></div>
+          {many ? <div className="paste-many">
+            <textarea id="links" key="many" autoFocus rows={7} value={links} disabled={busy === 'add'} placeholder={'One per line, or separated by commas or spaces.\nhttps://company.com/careers/job/…\nhttps://job-boards.greenhouse.io/…'}
+              onChange={e => setLinks(e.target.value)}
+              onKeyDown={e => {if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {e.preventDefault(); if (found.length) add(links);}}}
+              onPaste={e => {  // each paste lands on its own lines, ready for the next one
+                const pasted = linksIn(e.clipboardData.getData('text')), box = e.currentTarget;
+                if (!pasted.length || box.selectionStart !== links.length) return;
+                e.preventDefault(); setLinks((links.trim() ? links.trimEnd() + '\n' : '') + pasted.join('\n') + '\n');
+              }}/>
+            <div className="paste-foot"><span className="small muted" aria-live="polite">{found.length ? `${plural(found.length, 'link')} ready` : links.trim() ? 'No links found yet' : 'Nothing starts until you click Analyze.'}</span>
+              <div className="row-actions" style={{margin: 0}}>{links.trim() && <button type="button" className="text-link" onClick={() => setLinks('')}>Clear</button>}
+                <button className="cream" disabled={!found.length || !!busy}>{busy === 'add' ? <LoaderCircle size={15} className="spin"/> : null}Analyze{found.length > 1 ? ` ${found.length} jobs` : ''}</button></div></div>
+          </div> : <div className="paste-box"><Link2 size={18}/>
+            <textarea id="links" key="one" autoFocus rows={1} value={links} disabled={busy === 'add'} placeholder="Scoring starts as soon as you paste."
               onChange={e => setLinks(e.target.value)}
               onKeyDown={e => {if (e.key === 'Enter' && !e.shiftKey) {e.preventDefault(); if (links.trim()) add(links);}}}
               onPaste={e => {const text = e.clipboardData.getData('text'); if (!links.trim() && linksIn(text).length) {e.preventDefault(); add(text);}}}/>
-            {busy === 'add' ? <LoaderCircle size={18} className="spin"/> : links.trim() && <button className="cream small">Score</button>}</div>
+            {busy === 'add' ? <LoaderCircle size={18} className="spin"/> : links.trim() && <button className="cream small">Score</button>}</div>}
         </form>
 
         <section className="board">

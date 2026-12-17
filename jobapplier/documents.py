@@ -195,10 +195,21 @@ def trim_one(categories):
 SKILL_LINE = 98  # characters of a skills line at this resume's size, with a little slack
 
 
-def trim_line(categories):
+def trim_line(categories, keep=()):
     """One step toward one page. Only whole lines free space, so first shorten the categories that wrap, then drop
-    the last (least relevant) category, and only at the end thin out the one that remains."""
+    the last (least relevant) category, and only at the end thin out the one that remains. Skills in `keep`
+    (lowercase) are the ones you asked for: everything else goes before them."""
+    kept = lambda i: i.lower() in keep  # noqa: E731
+    spare = lambda c: [i for i in c["items"] if not kept(i)]  # noqa: E731
     width = lambda c: len(c["name"]) + 2 + len(", ".join(c["items"]))  # noqa: E731
+    if any(kept(i) for c in categories for i in c["items"]) and any(spare(c) for c in categories):
+        wrapping = [c for c in categories if width(c) > SKILL_LINE and spare(c)]
+        if not wrapping and (free := [c for c in categories if len(spare(c)) == len(c["items"])]):
+            return [c for c in categories if c is not free[-1]], f"{free[-1]['name']}: {', '.join(free[-1]['items'])}"
+        c = min(wrapping, key=lambda c: width(c) % SKILL_LINE) if wrapping else next(c for c in reversed(categories) if spare(c))
+        item = spare(c)[-1]
+        c["items"].remove(item)
+        return [c for c in categories if c["items"]], f"{c['name']}: {item}"
     wrapping = [c for c in categories if width(c) > SKILL_LINE and len(c["items"]) > 1]
     if wrapping:
         # the one with the least text on its last line frees a line soonest
@@ -324,7 +335,7 @@ def main_tex(source, settings):
     return configured
 
 
-async def build_resume(store, jid, skills=None, *, categories=None, edits=None, max_pages=1):
+async def build_resume(store, jid, skills=None, *, categories=None, edits=None, max_pages=1, keep=()):
     """Tailored resume PDF. With `categories`, the skills block is rendered in the resume's style and trimmed, lowest
     priority first, to the largest set that fits `max_pages` (the one-page rule); compiling is quick, so the cut is
     found by bisection instead of a fixed number of tries. If no set fits, your own skills block is used, and then
@@ -364,7 +375,7 @@ async def build_resume(store, jid, skills=None, *, categories=None, edits=None, 
 
         if cats:
             states = [(cats, [])]  # every step of the trim, from everything down to a single skill
-            while trimmed := trim_line([dict(c, items=list(c["items"])) for c in states[-1][0]]):
+            while trimmed := trim_line([dict(c, items=list(c["items"])) for c in states[-1][0]], keep):
                 states.append((trimmed[0], states[-1][1] + [trimmed[1]]))
             versions = [replace_block(base, start, end, render_skills(c, original_block)) for c, _ in states]
             pick, (pdf, pages) = 0, await build(versions[0])

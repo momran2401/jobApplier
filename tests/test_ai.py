@@ -125,14 +125,14 @@ async def test_disabled_fallback(setup):
     store, install, _ = setup
     store.set('settings', {**store.settings(), 'fallback_enabled': False})
     install(lambda r: billing())
-    with pytest.raises(ValueError, match='enable the local fallback'):
+    with pytest.raises(ValueError, match='Add API credits or choose a backup'):
         await ai.Model(store).json('Task', {})
 
 
 async def test_missing_local_model_has_actionable_error(setup):
     store, install, _ = setup
     install(lambda r: billing(), lambda r: httpx.Response(404, json={'error': 'model missing'}))
-    with pytest.raises(ValueError, match='fallback is unavailable'):
+    with pytest.raises(ValueError, match="local model couldn't take over"):
         await ai.Model(store).json('Task', {})
 
 
@@ -164,7 +164,7 @@ def test_legacy_openai_settings_migrate(tmp_path):
     store = Store(tmp_path)
     store.set('settings', {'provider': 'openai', 'model': 'gpt-5.6-terra', 'openai_project': 'proj_x', 'sheet_tab': 'Jobs', 'tex_main': 'cv.tex'})
     settings = store.settings()
-    assert settings['provider'] == 'anthropic' and settings['model'] == 'claude-sonnet-5-5'
+    assert settings['provider'] == 'anthropic' and settings['model'] == 'claude-opus-5-5'
     assert 'openai_project' not in settings and 'sheet_tab' not in settings and settings['tex_main'] == 'cv.tex'
 
 
@@ -304,6 +304,7 @@ def codex(setup, monkeypatch):
     store, install, requests = setup
     store.set('settings', {**store.settings(), 'provider': 'codex', 'model': 'default'})
     monkeypatch.setattr(ai.shutil, 'which', lambda name: '/usr/bin/codex')
+    monkeypatch.setattr(ai, 'codex_model', lambda: '')
     fake = FakeCodex()
     monkeypatch.setattr(ai.asyncio, 'create_subprocess_exec', fake)
     return store, install, requests, fake
@@ -329,7 +330,7 @@ async def test_codex_plan_limit_falls_back_for_text_and_pauses_forms(codex):
     model = ai.Model(store)
     assert await model.json('Read posting', {}) == {'ok': True}
     assert [r.url.host for r in requests] == ['127.0.0.1']
-    with pytest.raises(ValueError, match='ChatGPT plan'):
+    with pytest.raises(ValueError, match='AI plan'):
         await model.json('Choose action', {}, local_ok=False)
 
 
@@ -339,3 +340,100 @@ async def test_codex_errors_do_not_fall_back(codex):
     with pytest.raises(ValueError, match='Codex failed: The model is overloaded'):
         await ai.Model(store).json('Task', {})
     assert requests == []
+
+
+async def test_codex_always_uses_your_model_and_fast_mode_is_opt_in(codex, monkeypatch):
+    store, _, _, fake = codex
+    monkeypatch.setattr(ai, 'codex_model', lambda: 'gpt-mine')
+    model = ai.Model(store)
+    await model.json('Score', {}, fast=True)
+    store.set('settings', {**store.settings(), 'fast_mode': True})
+    await model.json('Score', {}, fast=True)
+    plain, quick = (call[0] for call in fake.calls)
+    assert [a[a.index('-m') + 1] for a in (plain, quick)] == ['gpt-mine', 'gpt-mine']
+    assert 'service_tier="fast"' not in plain and 'service_tier="fast"' in quick
+
+
+async def test_codex_limit_message_says_when_it_resets(codex):
+    store, _, _, fake = codex
+    store.set('settings', {**store.settings(), 'fallback_enabled': False})
+    fake.returncode, fake.err = 1, "ERROR: You’ve hit your usage limit. Visit https://example.com to purchase more credits or try again at 6:59 PM.\n".encode()
+    with pytest.raises(ValueError, match='used up until 6:59 PM'):
+        await ai.Model(store).json('Task', {})
+
+
+def claude_reply(text='{"ok": true}', **extra):
+    return json.dumps({'type': 'result', 'is_error': False, 'result': text, 'stop_reason': 'end_turn',
+                       'usage': {'input_tokens': 10, 'output_tokens': 5, 'cache_read_input_tokens': 7}, **extra}).encode()
+
+
+@pytest.fixture
+def claude(codex, monkeypatch):
+    store, _, requests, fake = codex
+    store.set('settings', {**store.settings(), 'provider': 'claude', 'model': 'claude-opus-5-5', 'fallback_enabled': False})
+    monkeypatch.setattr(ai, 'claude_path', lambda: '/usr/bin/claude')
+    fake.out = claude_reply()
+    return store, requests, fake
+
+
+async def test_claude_plan_runs_without_tools_and_never_bills_an_api_key(claude, monkeypatch):
+    store, requests, fake = claude
+    monkeypatch.setenv('ANTHROPIC_API_KEY', 'sk-test')
+    assert await ai.Model(store).json('Score', {'page': 'x'}, stable={'profile': 'p'}) == {'ok': True}
+    args, kwargs = fake.calls[0]
+    assert args[0] == '/usr/bin/claude' and args[args.index('--model') + 1] == 'claude-opus-5-5' and args[args.index('--tools') + 1] == ''
+    assert {'-p', '--safe-mode', '--strict-mcp-config', '--no-session-persistence'} <= set(args)
+    assert 'ANTHROPIC_API_KEY' not in kwargs['env'] and 'PATH' in kwargs['env']
+    assert '"profile": "p"' in fake.stdin and requests == []
+    assert store.get('usage')['input_tokens'] == 17
+
+
+@pytest.mark.parametrize('text,match', [
+    ("You've hit your session limit · resets 3:45pm", 'Claude limit is used up until 3:45pm'),
+    ('Failed to authenticate: OAuth session expired and could not be refreshed', 'claude auth login'),
+    ('Overloaded', 'Claude failed: Overloaded')])
+async def test_claude_plan_errors_are_explained(claude, text, match):
+    store, _, fake = claude
+    fake.returncode, fake.out = 1, claude_reply(text, is_error=True)
+    with pytest.raises(ValueError, match=match):
+        await ai.Model(store).json('Task', {})
+
+
+async def test_backup_ai_takes_over_for_the_rest_of_the_run(claude, monkeypatch):
+    store, _, fake = claude
+    store.set('settings', {**store.settings(), 'provider': 'codex', 'model': 'default', 'backup_ai': 'claude'})
+    original = fake.__call__
+
+    async def spawn(*args, **kwargs):
+        limited = 'codex' in args[0]
+        fake.returncode, fake.out = (1, b'') if limited else (0, claude_reply())
+        fake.err = b"ERROR: You've hit your usage limit. try again at 6:59 PM." if limited else b''
+        return await original(*args, **kwargs)
+    monkeypatch.setattr(ai.asyncio, 'create_subprocess_exec', spawn)
+    model = ai.Model(store)
+    assert await model.json('One', {}) == {'ok': True} and await model.json('Two', {}, local_ok=False) == {'ok': True}
+    assert [c[0][0] for c in fake.calls] == ['/usr/bin/codex', '/usr/bin/claude', '/usr/bin/claude']
+    assert store.get('last_inference')['provider'] == 'claude'
+
+
+async def test_both_plans_used_up_names_both(claude, monkeypatch):
+    store, _, fake = claude
+    store.set('settings', {**store.settings(), 'backup_ai': 'codex'})
+    fake.returncode, fake.out = 1, claude_reply("You've hit your session limit · resets 3pm", is_error=True)
+    fake.err = b"ERROR: You've hit your usage limit. try again at 6:59 PM."
+    with pytest.raises(ValueError, match='Claude limit is used up until 3pm. Your ChatGPT limit is used up until 6:59 PM'):
+        await ai.Model(store).json('Task', {})
+
+
+async def test_gemini_gets_the_prompt_on_stdin_and_explains_errors(codex, monkeypatch):
+    store, _, requests, fake = codex
+    store.set('settings', {**store.settings(), 'provider': 'gemini', 'model': ai.GEMINI_BEST, 'fallback_enabled': False, 'effort': 'medium'})
+    monkeypatch.setattr(ai, 'gemini_path', lambda: '/usr/bin/agy')
+    fake.out = json.dumps({'status': 'SUCCESS', 'response': '{"ok": true}', 'usage': {'input_tokens': 3}}).encode()
+    assert await ai.Model(store).json('Score', {}, stable={'profile': 'private'}) == {'ok': True}
+    args = fake.calls[0][0]
+    assert args[args.index('--model') + 1] == 'gemini-4-hydrogen-medium' and 'private' in fake.stdin and 'private' not in ' '.join(args)
+    assert '--dangerously-skip-permissions' not in args and requests == []
+    fake.out = json.dumps({'status': 'ERROR', 'error': 'RESOURCE_EXHAUSTED: quota exceeded, resets in 2h'}).encode()
+    with pytest.raises(ValueError, match='Gemini limit is used up until 2h'):
+        await ai.Model(store).json('Score', {})

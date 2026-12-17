@@ -1,5 +1,5 @@
 import {useState} from 'react';
-import {Check, CircleAlert, Download, ExternalLink, FileText, Sparkles, Trash2, X} from 'lucide-react';
+import {ArrowUp, Check, CircleAlert, Download, ExternalLink, FileText, Plus, RefreshCw, Sparkles, Trash2, X} from 'lucide-react';
 import {api, date, Obj, PanelProps} from '../api';
 import {Button, Logo, Progress} from '../ui';
 import {FitPanel, LetterPanel} from './JobDetail';
@@ -36,7 +36,9 @@ export function SimpleJob({job, stage, state, run, busy, error, close, remove, k
         {f?.score != null && <div className="sub-panel verdict">
           <div className="verdict-num"><b className={'fit-' + tone(f.score)[0]}>{f.score.toFixed(1)}</b><span>out of 5</span></div>
           <div><h3>{tone(f.score)[1]}</h3><p>{f.summary}</p>
-            {ats && <p className="small muted">{p?.ats ? 'Your tailored resume' : 'Your resume as it is now'} has {ats.percent}% of this posting’s keywords.</p>}</div></div>}
+            {ats && <p className="small muted">{p?.ats ? 'Your tailored resume' : 'Your resume as it is now'} has {ats.percent}% of this posting’s keywords.</p>}
+            <Scores f={f}/>
+            {!working && <button type="button" className="text-link score-again" disabled={!!busy} onClick={() => run('score', () => api(`/jobs/${job.id}/score`, 'POST'))}><RefreshCw size={12}/>Score again</button>}</div></div>}
 
         {!working && f?.score == null && <div className="sub-panel">
           <h3>{job.error || f?.error ? 'Paste the job description' : 'Not scored yet'}</h3>
@@ -72,16 +74,53 @@ export function SimpleJob({job, stage, state, run, busy, error, close, remove, k
   </div>;
 }
 
-function Keywords({a}: {a: Obj}) {
+/** What each AI gave, when more than one was asked. The big number is their average. */
+function Scores({f}: {f: Obj}) {
+  const s: Obj[] = f.scores || [], answered = s.filter(x => x.score != null);
+  if (!s.length) return null;
+  return <div className="ai-scores"><p className="small muted">{answered.length > 1 ? `Average of ${answered.length} AIs` : `Scored by ${answered[0]?.name || 'one AI'} only`}</p>
+    {s.map(x => <div key={x.name}><span>{x.name}</span>{x.score != null ? <b className={'fit-' + tone(x.score)[0]} title={x.summary}>{x.score.toFixed(1)}</b> : <span className="small amber">Not counted. {x.error}</span>}</div>)}</div>;
+}
+
+/** The posting's keywords. With `add`, the missing ones can be picked and put on the resume. */
+function Keywords({a, add, disabled, other = []}: {a: Obj, add?: (skills: string[]) => void, disabled?: boolean, other?: Obj[]}) {
+  const [picked, setPicked] = useState<string[]>([]);
+  const odd = (k: string) => other.find(o => o.term === k);
+  const missing: string[] = [...a.addable, ...a.gaps], sure = a.addable.filter((k: string) => !odd(k));
+  const chosen = picked.filter(k => missing.includes(k)), claims = chosen.filter(k => a.gaps.includes(k));
+  const pick = (k: string) => setPicked(chosen.includes(k) ? chosen.filter(x => x !== k) : [...chosen, k]);
+  const chip = (k: string, kind: string) => <button type="button" key={k} disabled={disabled} className={kind + (chosen.includes(k) ? ' picked' : '')} aria-pressed={chosen.includes(k)} onClick={() => pick(k)}>{chosen.includes(k) ? <Check size={11}/> : <Plus size={11}/>}{k}</button>;
+  if (add) return <div className="sub-panel keywords"><h3>Posting keywords · {a.found.length} of {a.total}</h3>
+    <div className="skill-cloud">{a.found.map((k: string) => <span key={k} className="has"><Check size={11}/>{k}</span>)}{a.addable.map((k: string) => chip(k, 'can'))}{a.gaps.map((k: string) => chip(k, 'no'))}</div>
+    {missing.length > 0 && <>
+      <p className="sub-text">{a.addable.length > 0 && <><span className="amber">Amber</span> is in your profile but not on this resume. </>}{a.gaps.length > 0 && 'Dashed isn’t in your profile. '}Click the ones you want.</p>
+      {other.filter(o => a.addable.includes(o.term)).map(o => <p className="sub-text" key={o.term}><b>{o.term}</b> was left off because it may mean something else here: {o.posting} in the posting, {o.profile} in your profile. Click it if you want it anyway.</p>)}
+      {claims.length > 0 && <p className="sub-text amber">Adding {claims.join(', ')} says you have {claims.length === 1 ? 'it' : 'them'}. {claims.length === 1 ? 'It' : 'They'} will be saved to your profile too.</p>}
+      <div className="row-actions">{chosen.length > 0 ? <><Button primary disabled={disabled} onClick={() => {add(chosen); setPicked([]);}}><Plus size={14}/>Add {chosen.length} to my resume</Button><button type="button" className="text-link" onClick={() => setPicked([])}>Clear</button></>
+        : sure.length > 0 && <Button primary disabled={disabled} onClick={() => add(sure)}><Plus size={14}/>Add {sure.length === 1 ? sure[0] : `all ${sure.length} amber ones`}</Button>}</div></>}</div>;
   return <div className="sub-panel keywords"><h3>Posting keywords · {a.found.length} of {a.total}</h3>
     <div className="skill-cloud">{a.found.map((k: string) => <span key={k} className="has"><Check size={11}/>{k}</span>)}{a.addable.map((k: string) => <span key={k} className="can">{k}</span>)}{a.gaps.map((k: string) => <span key={k} className="no">{k}</span>)}</div>
     {a.addable.length > 0 && <p className="sub-text"><span className="amber">Amber</span> is in your profile but not on the resume.</p>}
-    {a.gaps.length > 0 && <p className="sub-text">Dashed isn’t in your profile, so it is never added. If you do have it, add it to your profile first.</p>}</div>;
+    {a.gaps.length > 0 && <p className="sub-text">Dashed isn’t in your profile. You can add any of these once you’ve tailored a resume.</p>}</div>;
+}
+
+/** Ask for any change to the tailored resume in your own words. */
+function ChangeBox({chat, send, disabled, working}: {chat: Obj[], send: (text: string) => Promise<unknown>, disabled: boolean, working: boolean}) {
+  const [text, setText] = useState('');
+  const go = () => {const t = text.trim(); if (t && !disabled) send(t).then(() => setText(''));};
+  return <div className="sub-panel change-box"><h3>Change something</h3>
+    {chat.length === 0 && <p className="sub-text">Say it however you like. “Put FPGA and Verilog first.” “I’ve used LabVIEW, add it.” “Make the LiDAR bullet about testing.”</p>}
+    {chat.slice(-4).map(c => <div className="turn" key={c.at}><p className="you">{c.you}</p><p>{c.app}</p></div>)}
+    <div className="ask"><textarea rows={2} maxLength={2000} value={text} aria-label="What to change on the resume" placeholder="What should change on this resume?" onChange={e => setText(e.target.value)}
+      onKeyDown={e => {if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {e.preventDefault(); go();}}}/>
+      <button type="button" className="cream round-send" aria-label="Send" disabled={disabled || !text.trim()} onClick={go}><ArrowUp size={16}/></button></div>
+    {working && <p className="small muted" aria-live="polite">Working on it. The PDF updates when it’s done.</p>}</div>;
 }
 
 function ResumePanel({job, p, state, run, busy, working, verified, locked, goProfile}: PanelProps & {job: Obj, p?: Obj, working: boolean, verified: boolean, locked: boolean, goProfile: () => void}) {
   const r = p?.resume, a = p?.ats, bullets: Obj[] = p?.bullets || [];
   const tailor = () => run('resume', () => api(`/jobs/${job.id}/resume`, 'POST'));
+  const revise = (body: Obj) => run('revise', () => api(`/jobs/${job.id}/revise`, 'POST', body));
   const toggle = (id: string) => run('bullets', () => api(`/jobs/${job.id}/bullets`, 'POST', {on: bullets.filter(b => b.id === id ? !b.on : b.on).map(b => b.id)}));
   const id = state.profile.identity || {};
   const file = [id.first_name, id.last_name, 'Resume'].filter(Boolean).join('_').replace(/\s+/g, '_') + '.pdf';
@@ -101,5 +140,6 @@ function ResumePanel({job, p, state, run, busy, working, verified, locked, goPro
     {bullets.length > 0 && <div className="sub-panel"><h3>Reworded bullets</h3><p className="sub-text">Untick one to keep your own wording. The PDF updates right away.</p>
       {bullets.map(b => <label className={'change' + (b.on ? '' : ' off')} key={b.id}><input type="checkbox" checked={b.on} disabled={!!busy || working || locked} onChange={() => toggle(b.id)}/>
         <span><span className="new">{b.after}</span><span className="old">Yours: {b.before}</span></span></label>)}</div>}
-    {a && <Keywords a={a}/>}</>;
+    {a && <Keywords a={a} other={p?.other_meaning} disabled={!!busy || working} add={old || locked ? undefined : skills => revise({add: skills})}/>}
+    {!old && !locked && <ChangeBox chat={p?.chat || []} send={text => Promise.resolve(revise({text}))} disabled={!!busy || working} working={working}/>}</>;
 }

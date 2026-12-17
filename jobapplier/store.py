@@ -35,7 +35,7 @@ def canonical_url(url, exact=False):
 
 
 DEFAULT_SETTINGS = {
-    "provider": "anthropic", "model": "claude-sonnet-5-5", "effort": "low", "ollama_url": "http://127.0.0.1:11434",
+    "provider": "anthropic", "model": "claude-opus-5-5", "effort": "low", "ollama_url": "http://127.0.0.1:11434",
     "fallback_enabled": True, "fallback_model": "qwen3.5:9b-q4_K_M", "fast_model": "qwen3.5:4b",
     "ollama_context": 16384, "ollama_timeout": 600,
     "max_model_calls": 35, "max_output_tokens": 4000,
@@ -47,7 +47,7 @@ DEFAULT_SETTINGS = {
     "discover_keywords": "intern, internship, co-op, new grad, early career",
     "monitor_minutes": 0, "text_phone": "", "text_gateway": "tmomail.net", "text_kinds": ["interview", "action_required", "offer"],
     "quiet_from": 22, "quiet_to": 8,
-    "ui_view": "new", "fit_enabled": True, "fit_threshold": 3.5, "reapply_cooldown_days": 90, "followups_enabled": True,
+    "ui_view": "new", "fast_mode": False, "backup_ai": "", "score_with": ["codex", "claude", "gemini"], "fit_enabled": True, "fit_threshold": 3.5, "reapply_cooldown_days": 90, "followups_enabled": True,
 }
 
 
