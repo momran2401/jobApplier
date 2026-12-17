@@ -10,16 +10,16 @@ from bs4 import BeautifulSoup
 
 from . import fit as fitmod
 from . import profile as profiledoc
-from . import voice
+from . import tailoring, voice
 from .ai import Model
 from .discover import CLOSED_TEXT, cooling_down
-from .documents import build_letter, build_resume, latex_source, validate_edits
+from .documents import build_letter, build_resume, latex_source, resume_bullets, tex_text, validate_edits
 from .factcheck import check as fact_check
 from .factcheck import describe as fact_describe
 from .followups import FOLLOWUP_TASK, cadence
 from .knockout import scan as knockout_scan
 from .logos import ensure_logo
-from .match import match_report, skill_gaps
+from .match import match_report, pdf_text, skill_gaps
 from .security import company_credential, public_url
 from .store import now, package_hash, submission_block
 
@@ -78,6 +78,8 @@ async def fetch_text(url):
             return {"url": url, "title": soup.title.get_text(strip=True) if soup.title else "", "text": text, "posting": posting}
         raise ValueError("Too many redirects.")
 
+
+THIN_PAGE = 400  # characters; a real posting is always longer than this
 
 ACTIONS = {"fill": "Filling a field", "select": "Choosing an option", "check": "Checking a box", "upload": "Uploading a document",
            "open_options": "Opening a menu", "choose_option": "Choosing an option", "next": "Going to the next page",
@@ -162,7 +164,10 @@ availability. Do not repeat anything the current profile already contains. Retur
 STAGES = {**STAGES, "ingest": ["Reading document", "Comparing with profile"],
           "networking:research": ["Reading profiles", "Recording evidence"],
           "networking:drafts": ["Writing drafts", "Checking drafts"],
-          "followup": ["Drafting follow-up", "Checking draft"]}
+          "followup": ["Drafting follow-up", "Checking draft"],
+          "resume": ["Reading posting", "Tailoring resume", "Fitting to one page", "Checking keywords"],
+          "rebuild": ["Fitting to one page", "Checking keywords"]}
+READERS = 3  # postings read at the same time when a batch of links is pasted
 
 
 class Workflow:
@@ -172,6 +177,7 @@ class Workflow:
         self.progress = {}  # In-memory live status per running job; shown by the dashboard while it polls.
         self.cancelled = set()
         self.batch_task = None
+        self.readers = asyncio.Semaphore(READERS)
 
     def begin(self, key, operation, stages_key, detail=""):
         """Open the live progress entry for a background run; `run`-style callers pop it when they finish."""
@@ -326,15 +332,22 @@ class Workflow:
     async def run(self, jid, operation):
         self.begin(jid, operation, operation)
         prior = self.store.job(jid)["status"]
+        self.progress[jid]["prior"] = prior  # where the dashboard keeps listing the job meanwhile
         stopped = False
         try:
             self.store.update(jid, {"status": "preparing", "error": ""}, invalidate=prior != "applied")
             if operation == "research":
-                await self.research(jid)
+                if self.readers.locked():
+                    self.detail(jid, "Waiting for the other links to finish")
+                async with self.readers:
+                    await self.research(jid)
                 # Reading a posting never changes the outcome of something already applied to.
                 self.store.update(jid, {"status": prior if prior in {"applied", "advised", "saved"} else "needs_attention"}, invalidate=prior != "applied")
             elif operation == "advise":
                 await self.advise(jid)
+            elif operation in {"resume", "rebuild"}:
+                await (self.resume(jid) if operation == "resume" else self.rebuild(jid))
+                self.store.update(jid, {"status": prior if prior in {"saved", "advised"} else "saved"}, invalidate=False)
             elif operation == "letter":
                 await self.letter(jid)
                 # A letter on its own changes nothing about where the application stands.
@@ -379,7 +392,8 @@ class Workflow:
         if not text:
             self.stage(jid, "Reading posting", "Downloading the job page")
         try:
-            page = {"text": text} if text else await fetch_text(job["url"])
+            text = text or job.get("pasted_description")
+            page = {"text": text} if text else await self.read_posting(jid, job["url"])
         except PostingGone as exc:
             self.store.update(jid, {"posting_status": "closed", "posting_checked_at": now()[:10]}, invalidate=False)
             raise ValueError(str(exc)) from None
@@ -397,7 +411,7 @@ class Workflow:
         extract = model.json("""Extract this job posting. Return JSON with company, title, requisition_id,
         location, deadline (ISO date or empty), posting_kind (opening or expression_of_interest),
         requirements (at most 12, each under 12 words), fit_flags (array of concrete conflicts OR missing eligibility
-        facts), summary (max 2 sentences). Compare to profile only when it has information. Do not give an ATS score.
+        facts), summary (max 2 sentences), and """ + tailoring.KEYWORDS_RULE + """ Compare to profile only when it has information. Do not give an ATS score.
         Empty strings for unknown facts. Do not treat site navigation or other job listings as this job.
         Be concise: no explanations outside the JSON.""",
                              {"url": job["url"], "page": page}, stable={"profile": profile}, fast=True)
@@ -409,6 +423,11 @@ class Workflow:
         for ours, theirs in (("title", "title"), ("company", "company"), ("location", "location"), ("deadline", "valid_through")):
             if posting.get(theirs):  # the site's own structured data wins over the model's reading
                 fields[ours] = posting[theirs]
+        for k in ("company", "title"):  # keep what is there rather than blanking it
+            if not fields[k]:
+                fields.pop(k)
+        keywords = tailoring.clean_keywords(result.get("keywords"), page["text"])
+        fields.update({"keywords": keywords, "ats": tailoring.ats(keywords, self.master_text(), profile)})
         fields.update({"description": page["text"], "requirements": result.get("requirements", []),
                        "fit_flags": result.get("fit_flags", []), "fit_acknowledged": False,
                        "posting_status": status, "posting_checked_at": now()[:10], "date_posted": posting.get("date_posted", "")})
@@ -418,6 +437,89 @@ class Workflow:
         company = self.store.link_job_company(jid)
         asyncio.create_task(ensure_logo(self.store, company))
         self.evaluate_fit(jid, company, report)
+
+    async def read_posting(self, jid, url):
+        """The posting's text. Pages that only fill in with JavaScript are read once more in a hidden browser; a page
+        that still has nothing is an error you can fix by pasting the description, never a score made from nothing."""
+        page = await fetch_text(url)
+        if (page.get("posting") or {}).get("description"):
+            return page  # the site's own structured data: complete, however short
+        if len(page["text"]) < THIN_PAGE and self.browser:
+            self.detail(jid, "The page is built with JavaScript; opening it in a hidden browser")
+            try:
+                seen = await self.browser.read_rendered(url)
+                if len(seen["text"]) > len(page["text"]):
+                    page = {**page, **seen}
+            except Exception:
+                pass  # the length check below decides
+        if len(page["text"]) < THIN_PAGE:
+            raise ValueError("The job description could not be read from this page. Open the posting, copy the description, and paste it here.")
+        return page
+
+    def master_text(self):
+        """The master resume's words: its LaTeX when there is one, else the uploaded PDF."""
+        source = latex_source(self.store)["text"]
+        return tex_text(source) if source else (self.store.document_by_kind("resume") or {}).get("text", "")
+
+    async def resume(self, jid):
+        """The simple view's Tailor button: skills and bullets for this job, checked, on one page."""
+        old = self.store.job(jid)
+        if not old.get("keywords") or len(old.get("description") or "") < THIN_PAGE:
+            try:  # read before keywords existed, or barely read at all: read it again
+                await self.research(jid)
+            except Exception:
+                if len(old.get("description") or "") < THIN_PAGE:
+                    raise
+        job, meta, profile = self.store.job(jid), self.store.profile(), self.store.profile_text()
+        model, posting = self.model(jid), job["description"]
+        source = latex_source(self.store)["text"]
+        bullets = resume_bullets(source)
+        shown = [{"id": b["id"], "text": b["text"], "max_characters": len(tailoring.bullet_text(b["text"])) + tailoring.GROWTH} for b in bullets]
+        self.stage(jid, "Tailoring resume", "Choosing skills and rewording bullets")
+        stable = {"profile": profile, "job": posting}
+        usable = (tailoring.ats(job.get("keywords"), self.master_text(), profile) or {}).get("addable", [])
+        found = await model.json(tailoring.RESUME_TASK, {"resume": tex_text(source), "bullets": shown, "usable_keywords": usable}, stable=stable)
+        keywords = job.get("keywords") or tailoring.clean_keywords(found.get("keywords"), posting)
+        categories, refused = tailoring.clean_categories(found.get("categories"), profile, keywords)
+        changes, rejected = tailoring.review_bullets(found.get("bullets"), bullets, profile, keywords)
+        if rejected:
+            self.detail(jid, f"Asking for another try on {len(rejected)} bullet{'s' if len(rejected) > 1 else ''}")
+            again = await model.json(tailoring.RESUME_TASK + "\nOnly return `bullets`, and only for the ids given. Your last version of each was "
+                                     "rejected for the listed problems; fix exactly those.", {"bullets": rejected}, stable=stable)
+            fixed, rejected = tailoring.review_bullets(again.get("bullets"), [b for b in bullets if b["id"] in {r["id"] for r in rejected}], profile, keywords)
+            changes += fixed
+        order = [b["id"] for b in bullets]
+        changes.sort(key=lambda c: order.index(c["id"]))
+        self.store.update(jid, {"keywords": keywords})
+        await self.build(jid, {"categories": categories, "wanted_categories": categories, "bullets": changes, "profile_version": meta["version"],
+                               "tailoring_summary": plain(found.get("tailoring_summary") or ""),
+                               "skill_gaps": {"in_profile": [], "gap": refused}, "suggested_edits": []})
+        self.store.event(jid, "Resume tailored. Read the changes before you send it.")
+
+    async def rebuild(self, jid):
+        """The same tailoring after you switched bullet changes on or off. No AI call."""
+        p = self.store.job(jid).get("package") or {}
+        await self.build(jid, {"categories": p.get("wanted_categories") or p.get("categories") or [], "bullets": p.get("bullets") or []})
+
+    async def build(self, jid, core):
+        """Compile the tailored resume, then count keywords in the text a parser gets out of the finished PDF."""
+        self.stage(jid, "Fitting to one page", "Compiling the PDF and keeping what fits")
+        profile, master = self.store.profile_text(), self.master_text()
+        edits = tailoring.edits_for(core["bullets"], resume_bullets(latex_source(self.store)["text"]))
+        result = await build_resume(self.store, jid, profiledoc.skills_list(profile), categories=core["categories"], edits=edits)
+        if edits and not result.get("edits_kept", True):
+            core["bullets"], edits = [{**c, "on": False} for c in core["bullets"]], []
+        self.stage(jid, "Checking keywords", "Reading the finished PDF the way an ATS does")
+        text = await asyncio.to_thread(pdf_text, self.store.root / result["path"])
+        job = self.store.job(jid)
+        keywords = job.get("keywords") or []
+        before, after = tailoring.ats(keywords, master, profile), tailoring.ats(keywords, text, profile)
+        package = dict(job.get("package") or {})
+        package.update(core)
+        package.update({"resume": result, "categories": result["categories"], "accepted_edits": edits, "match": None,
+                        "selected_skills": [i for c in result["categories"] for i in c["items"]], "resume_at": now(),
+                        "ats": {**after, "before": before["percent"]} if after else None, "form_ready": False, "visual_reviewed": False})
+        self.store.update(jid, {"package": package, "undecided": False, "error": ""})
 
     def evaluate_fit(self, jid, company, report):
         """Record the fit report and the gates that need your acknowledgment: hard stops, a company you marked
@@ -577,7 +679,9 @@ class Workflow:
         self.store.update(jid, {"package": package, "status": "advised", "mode": job.get("mode") or "advisor", "error": ""}, invalidate=False)
         self.store.event(jid, "Advice ready: tailored skills, resume PDF" + (", cover letter" if letter else "") + ", and likely questions.")
 
-    LETTER_TASK = """Draft a cover letter for this job (3-4 short paragraphs, plain text, no placeholders).
+    LETTER_TASK = """Draft a cover letter for this job (3-4 short paragraphs, 180 to 280 words, plain text, no placeholders or brackets).
+            Build it on one or two specific things the candidate did that match what this job needs, and say what they were.
+            Do not restate the resume or open with how excited the candidate is.
             Use only facts from the profile; do not invent personal connections or company facts beyond the research given.
             Follow the template's structure and tone when one is given. Return {"letter": "..."}.
             """ + VOICE

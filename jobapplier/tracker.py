@@ -219,6 +219,8 @@ class Tracker:
             rows = await self.rows()
             updates, appends, synced, errors = [], [], [], []
             for job in self.store.jobs():
+                if job.get("undecided"):
+                    continue  # a pasted link you have not said yes to yet stays out of the sheet
                 try:
                     i = self.find_row(job, rows)
                     row = rows[i] if i is not None else None

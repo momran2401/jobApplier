@@ -2,6 +2,7 @@ import {useState} from 'react';
 import {Check, KeyRound, Play, RefreshCw} from 'lucide-react';
 import {api, Obj, PanelProps} from '../api';
 import {Button, PageHead, Panel} from '../ui';
+import {ViewSwitch} from './SimpleSettings';
 import {Tracker} from './Tracker';
 
 const KEYS = ['default_mode', 'always_letter', 'match_enabled', 'match_github', 'fit_enabled', 'fit_threshold', 'reapply_cooldown_days', 'followups_enabled', 'sync_enabled', 'sync_folder', 'sync_minutes', 'discover_keywords', 'autonomous_daily_cap', 'autonomous_delay_minutes', 'monitor_minutes', 'text_phone', 'text_gateway', 'text_kinds', 'quiet_from', 'quiet_to', 'provider', 'model', 'effort', 'fallback_enabled', 'fallback_model', 'fast_model', 'ollama_context', 'ollama_timeout', 'ollama_url',
@@ -15,6 +16,7 @@ export function Settings({state, run, busy}: PanelProps) {
   const set = (k: string, v: any) => setS({...s, [k]: v});
   return <div className="page narrow">
     <PageHead title="Settings"/>
+    <ViewSwitch view="classic" run={run} busy={busy}/>
 
     <Panel title="Applying" sub="How new job links are handled by default.">
       <div className="form-grid">

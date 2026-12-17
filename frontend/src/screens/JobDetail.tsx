@@ -210,14 +210,14 @@ function MatchPanel({m}: {m: Obj}) {
 }
 
 /** The cover letter: read it, copy it, open the PDF, or draft one on demand. Every draft is fact-checked against the profile. */
-function LetterPanel({job, p, run, busy, locked, running, verified, copied, copy}: {job: Obj, p?: Obj, run: PanelProps['run'], busy: string, locked: boolean, running: boolean, verified: boolean, copied: string, copy: (k: string, t: string) => void}) {
+export function LetterPanel({job, p, run, busy, locked, running, verified, copied, copy, intro}: {intro?: string, job: Obj, p?: Obj, run: PanelProps['run'], busy: string, locked: boolean, running: boolean, verified: boolean, copied: string, copy: (k: string, t: string) => void}) {
   const generate = () => run('letter', () => api(`/jobs/${job.id}/letter`, 'POST'), 'Drafting a cover letter. It appears here in a minute or two.');
   const disabled = !!busy || locked || running || !verified;
   const why = !verified ? 'Verify your profile first: the letter can only use facts from it.' : running ? 'Drafting now.' : locked ? 'Wait for the current run to finish.' : undefined;
   if (!p?.letter) return <div className="sub-panel letter-empty">
     <span className="empty-orb"><PenLine size={22}/></span>
     <h3>No cover letter yet</h3>
-    <p className="sub-text">One is drafted automatically when a posting asks for it (or always, if you turn that on in Settings). Generate one here any time: three to four short paragraphs from your profile, the posting and the company research, checked so it never claims something your profile does not say.</p>
+    <p className="sub-text">{intro || 'One is drafted automatically when a posting asks for it (or always, if you turn that on in Settings). Generate one here any time: three to four short paragraphs from your profile, the posting and the company research, checked so it never claims something your profile does not say.'}</p>
     <div className="row-actions" style={{margin: 0}}><Button primary disabled={disabled} title={why} onClick={generate}><Sparkles size={15}/>{running ? 'Drafting…' : 'Generate cover letter'}</Button></div>
   </div>;
   return <>
@@ -249,7 +249,7 @@ function SkillGaps({gaps}: {gaps?: Obj}) {
 }
 
 /** The job-fit evaluation: a score and verdict decided before any tailoring, with the requirements that drove it. */
-function FitPanel({f}: {f: Obj}) {
+export function FitPanel({f}: {f: Obj}) {
   const tier = (r: Obj) => r.tier === 'stated' ? 'stated' : r.tier === 'structural' ? 'from the posting’s structure' : 'inferred';
   return <>
     <div className="sub-panel"><div className="sub-head"><h3>Fit · {f.score != null ? `${f.score} / 5 · ${f.label}` : 'not scored'}</h3><span className="small muted">{f.scored_at ? new Date(f.scored_at).toLocaleDateString() : ''}</span></div>

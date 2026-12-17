@@ -8,6 +8,10 @@ per job.
 
 This manual goes screen by screen. If you only read one thing, read "The rules it follows" at the end.
 
+
+> This manual describes the **classic view**. The app opens in the simpler new view (paste links, score, tailor, apply);
+> switch under Settings > View. See "Two views" in the README.
+
 ## Contents
 
 1. Starting and stopping

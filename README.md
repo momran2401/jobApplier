@@ -41,7 +41,17 @@ jobapplier
 
 Opens http://127.0.0.1:8765. `jobapplier stop` stops it. Keep the server private to this machine.
 
-## Quick guide
+## Two views
+
+The app opens in the **new view**: paste one link or a list, and each job gets a 1 to 5 match score and an ATS
+keyword percentage. Open a job and choose **Apply** or **Don't apply**. Apply saves it and offers **Tailor my resume**
+(always one page when your master is, with every reworded bullet shown and reversible) and **Generate cover letter**. You apply on the
+company's site and click **Mark as applied**. If a site blocks reading, paste the description instead.
+
+The **classic view** keeps everything else: form filling, autonomous mode, tracker, companies, networking and all
+settings. Switch under **Settings > View**; both use the same data.
+
+## Quick guide (classic view)
 
 1. **Profile** — upload your resume PDF, LaTeX source, LinkedIn export and transcript, click **Add to profile**
    on each, review what the assistant proposes, append. Edit the text directly to correct anything. Tick

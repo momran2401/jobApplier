@@ -47,7 +47,7 @@ DEFAULT_SETTINGS = {
     "discover_keywords": "intern, internship, co-op, new grad, early career",
     "monitor_minutes": 0, "text_phone": "", "text_gateway": "tmomail.net", "text_kinds": ["interview", "action_required", "offer"],
     "quiet_from": 22, "quiet_to": 8,
-    "fit_enabled": True, "fit_threshold": 3.5, "reapply_cooldown_days": 90, "followups_enabled": True,
+    "ui_view": "new", "fit_enabled": True, "fit_threshold": 3.5, "reapply_cooldown_days": 90, "followups_enabled": True,
 }
 
 
@@ -425,6 +425,8 @@ class Store:
                 self.link_job_company(job["id"])
             if job["status"] == "submitting":
                 self.update(job["id"], {"status": "uncertain", "error": "Interrupted during submission. Check the portal before retrying."})
+            elif job["status"] == "preparing" and (job.get("undecided") or job.get("kept")):  # simple view: nothing was open in a browser
+                self.update(job["id"], {"status": "saved" if job.get("kept") else "new", "error": "Interrupted. Try again."})
             elif job["status"] in {"preparing", "approved", "ready"}:
                 self.update(job["id"], {"status": "needs_attention", "error": "Browser session restarted. Resume preparation to verify the form."})
 
