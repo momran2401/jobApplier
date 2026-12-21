@@ -16,17 +16,30 @@ export function ViewSwitch({view, run, busy}: {view: 'new' | 'classic', run: Pan
 export const AIS: [string, string][] = [['codex', 'ChatGPT · Plus login'], ['claude', 'Claude · plan login'], ['gemini', 'Gemini · Google login'], ['anthropic', 'Claude · API key (paid per use)']];
 export const defaultModel = (provider: string, local: string) => ({codex: 'default', claude: 'claude-opus-5-5', gemini: 'gemini-4-hydrogen', anthropic: 'claude-opus-5-5'} as Record<string, string>)[provider] || local;
 
+/** Opens Terminal on that AI's own sign-in, which finishes in your browser. Works for switching accounts too. */
+export function Reconnect({provider, run, label = 'Reconnect', opened}: {provider: string, run?: PanelProps['run'], label?: string, opened?: () => void}) {
+  const [note, setNote] = useState('');
+  const go = async () => {
+    const open = async () => {await api('/ai/reconnect', 'POST', {provider}); setNote('Finish signing in from the Terminal window.'); opened?.();};
+    if (run) await run('reconnect', open); else await open().catch(e => setNote(e.message));
+  };
+  return <><button type="button" className="text-link" onClick={go}>{label}</button>{note && <span className="small muted"> {note}</span>}</>;
+}
+
 /** Asks the app whether an AI is signed in, and says what to run when it isn't. */
 export function AiStatus({provider, name}: {provider: string, name?: string}) {
   const [r, setR] = useState<{ready: boolean, message: string} | null>(null), [n, setN] = useState(0);
   useEffect(() => {
     let live = true;
     setR(null);
-    api('/ai/status?provider=' + provider).then(x => live && setR(x)).catch(e => live && setR({ready: false, message: e.message}));
+    // the first look is free; checking again sends one tiny request, since a tool can be signed in and still refused
+    api('/ai/status?provider=' + provider + (n ? '&test=true' : '')).then(x => live && setR(x)).catch(e => live && setR({ready: false, message: e.message}));
     return () => {live = false;};
   }, [provider, n]);
-  const [text, cmd] = (r?.message || '').split(/(?<=run): /);
-  return <p className={'small ' + (!r ? 'muted' : r.ready ? 'ok-text' : 'warn-text')} aria-live="polite">{name && <b>{name}: </b>}{!r ? 'Checking sign-in' : r.ready ? 'Signed in.' : <>{text}{cmd && <> <code>{cmd}</code></>} <button type="button" className="text-link" onClick={() => setN(n + 1)}>Check again</button></>}</p>;
+  const canReconnect = ['codex', 'claude', 'gemini'].includes(provider) && !/isn't installed/.test(r?.message || '');
+  const [text, cmd] = canReconnect ? [(r?.message || '').replace(/ In Terminal, run: .*/, '')] : (r?.message || '').split(/(?<=run): /);
+  return <p className={'ai-status small ' + (!r ? 'muted' : r.ready ? 'ok-text' : 'warn-text')} aria-live="polite">{name && <b>{name}: </b>}{!r ? 'Checking sign-in' : r.ready ? r.message || (n ? 'Connected and answering.' : 'Signed in.') : <>{text}{cmd && !canReconnect && <> <code>{cmd}</code></>}</>}
+    {r && <span className="ai-actions">{canReconnect && <Reconnect provider={provider} label={r.ready ? 'Switch account' : 'Reconnect'}/>}<button type="button" className="text-link" onClick={() => setN(n + 1)}>{r.ready ? 'Test it' : 'Check again'}</button></span>}</p>;
 }
 
 export function SimpleSettings({state, run, busy}: PanelProps) {
@@ -54,10 +67,13 @@ export function SimpleSettings({state, run, busy}: PanelProps) {
       <div style={{marginTop: 14}}><AiStatus provider={s.provider} name={backup ? 'Main' : undefined}/>
         {backup && <AiStatus provider={backup} name="Backup"/>}</div>
     </Panel>
-    <Panel title="Match score" sub="Each AI you tick scores the job on its own, and you see the average. One that’s out of credits is left out.">
+    <Panel title="Match score" sub="Every AI checks you against the same list of requirements, and a fixed formula turns that into the score. You see the average. Scoring again gives the same number unless your profile or the posting changed, or another AI’s answer comes in.">
       {SCORERS.map(([v, t]) => <div className="scorer" key={v}><label className="check"><input type="checkbox" disabled={!!busy} checked={scorers.includes(v)}
         onChange={e => save({score_with: SCORERS.map(([x]) => x).filter(x => x === v ? e.target.checked : scorers.includes(x))})}/>{t.split(' · ')[0]}</label>{scorers.includes(v) && <AiStatus provider={v}/>}</div>)}
       {scorers.length === 0 && <p className="small muted">With none ticked, your main AI scores alone.</p>}
+    </Panel>
+    <Panel title="Resume" sub="These stay in your skills section on every tailored resume. Everything else is chosen for the job and has to fit on one page.">
+      <label className="field">Skills that always stay<input key={s.core_skills} defaultValue={s.core_skills} maxLength={200} disabled={!!busy} onBlur={e => {if (e.target.value.trim() !== s.core_skills) save({core_skills: e.target.value.trim()});}}/></label>
     </Panel>
     <p className="small muted">The tracker sheet, email monitor and Mac sync keep running as you set them up. Change them in the classic view’s Settings.</p>
   </div>;

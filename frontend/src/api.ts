@@ -43,3 +43,12 @@ export const ago = (value: string) => {
   return `${Math.floor(s / 86400)}d ago`;
 };
 export const pad = (n: number) => n.toString().padStart(2, '0');
+
+/** A job added from its description alone has no page to open. */
+export const webLink = (url?: string) => /^https?:/i.test(url || '');
+
+/** A search matches the company or title, or the posting's number: "12" or "#12". */
+export const matches = (j: Obj, query: string) => {
+  const q = query.trim().toLowerCase(), n = q.match(/^#?(\d+)$/);
+  return (n ? j.number === +n[1] : false) || (!q.startsWith('#') && `${j.company} ${j.title}`.toLowerCase().includes(q));
+};

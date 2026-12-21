@@ -447,7 +447,7 @@ async def test_advise_produces_package_without_browser(store, monkeypatch):
                     "suggested_edits": [{"original": "nope", "proposed": "x", "reason": "r"}]}
         if task.startswith("Summarize this employer"):
             return {"summary": "Builds robots.", "products": ["Arms"], "hq": "Austin", "size": "", "website": "example-robotics.com", "hiring_notes": []}
-        if task.startswith("Draft a cover letter"):
+        if task.startswith("Write the candidate's cover letter"):
             return {"letter": "Dear team,\n\nI build robots.\n\nThanks."}
         if task.startswith("List the questions"):
             return {"questions": [{"question": "Sponsorship?", "answer": "No", "confidence": "high"}]}
@@ -1252,7 +1252,7 @@ async def test_letter_on_its_own_keeps_the_status_and_the_rest_of_the_package(st
         calls.append(task.split("\n")[0][:40])
         if task.startswith("Summarize this employer"):
             return {"summary": "Builds robots.", "products": [], "hq": "", "size": "", "website": "", "hiring_notes": []}
-        if task.startswith("Draft a cover letter"):
+        if task.startswith("Write the candidate's cover letter"):
             return {"letter": "Dear team,\n\nI build robots.\n\nThanks."}
         return {}
     monkeypatch.setattr(ai.Model, "json", fake_json)
@@ -1268,5 +1268,5 @@ async def test_letter_on_its_own_keeps_the_status_and_the_rest_of_the_package(st
     p = j["package"]
     assert p["letter"].startswith("Dear team") and p["letter_pdf"]["path"].endswith("letter.pdf") and p["letter_at"]
     assert p["letter_check"]["blocking"] == [] and p["answers"][0]["answer"] == "a" and p["resume"]["sha256"] == "keep"
-    assert [c for c in calls if c.startswith("Draft a cover letter")] and not [c for c in calls if c.startswith("Tailor")]
+    assert [c for c in calls if c.startswith("Write the candidate")] and not [c for c in calls if c.startswith("Tailor")]
     assert any("Cover letter drafted" in e["message"] for e in store.events())

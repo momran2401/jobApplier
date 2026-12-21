@@ -13,7 +13,16 @@ from . import profile as profiledoc
 from . import tailoring, voice
 from .ai import AI_NAMES, TOOLS, Model
 from .discover import CLOSED_TEXT, cooling_down
-from .documents import build_letter, build_resume, latex_source, resume_bullets, tex_text, validate_edits
+from .documents import (
+    SKILL_LINE,
+    base_skills,
+    build_letter,
+    build_resume,
+    latex_source,
+    resume_bullets,
+    tex_text,
+    validate_edits,
+)
 from .factcheck import check as fact_check
 from .factcheck import describe as fact_describe
 from .followups import FOLLOWUP_TASK, cadence
@@ -21,7 +30,7 @@ from .knockout import scan as knockout_scan
 from .logos import ensure_logo
 from .match import match_report, pdf_text, skill_gaps
 from .security import company_credential, public_url
-from .store import now, package_hash, submission_block
+from .store import digest, now, package_hash, submission_block
 
 
 def job_posting(soup):
@@ -81,6 +90,7 @@ async def fetch_text(url):
 
 SHEET_DELAY = 5  # seconds
 SCORE_WAIT = 300  # seconds one AI may take to score, including its turn in a long batch
+UNREADABLE = "The job description could not be read from this page. Open the posting, copy the description, and paste it here."
 THIN_PAGE = 400  # characters; a real posting is always longer than this
 
 ACTIONS = {"fill": "Filling a field", "select": "Choosing an option", "check": "Checking a box", "upload": "Uploading a document",
@@ -441,10 +451,10 @@ class Workflow:
         job = self.store.job(jid)
         model = model or self.model(jid)
         self.store.event(jid, "Reading job requirements and checking your profile.")
+        text = text or job.get("pasted_description")
         if not text:
             self.stage(jid, "Reading posting", "Downloading the job page")
         try:
-            text = text or job.get("pasted_description")
             page = {"text": text} if text else await self.read_posting(jid, job["url"])
         except PostingGone as exc:
             self.store.update(jid, {"posting_status": "closed", "posting_checked_at": now()[:10]}, invalidate=False)
@@ -479,6 +489,8 @@ class Workflow:
             if not fields[k]:
                 fields.pop(k)
         keywords = tailoring.clean_keywords(result.get("keywords"), page["text"])
+        if not text and status == "open" and not posting.get("description") and not keywords and not result.get("requirements"):
+            raise ValueError(UNREADABLE)  # an application form or a careers home page: there is no job in it to score
         fields.update({"keywords": keywords, "ats": tailoring.ats(keywords, self.master_text(), profile)})
         fields.update({"description": page["text"], "requirements": result.get("requirements", []),
                        "fit_flags": result.get("fit_flags", []), "fit_acknowledged": False,
@@ -505,7 +517,7 @@ class Workflow:
             except Exception:
                 pass  # the length check below decides
         if len(page["text"]) < THIN_PAGE:
-            raise ValueError("The job description could not be read from this page. Open the posting, copy the description, and paste it here.")
+            raise ValueError(UNREADABLE)
         return page
 
     def master_text(self):
@@ -532,8 +544,10 @@ class Workflow:
         notes = job.get("resume_notes") or []
         facts = "\n".join([profile, *notes])  # what you told the app about yourself for this resume counts too
         wanted, left_out = self.wanted_skills(job, profile)
+        base, core = self.own_skills(profile, left_out)
         found = await model.json(tailoring.RESUME_TASK + ("\n`earlier_requests` are changes the candidate asked for before; keep following them." if notes else ""),
                                  {"resume": tex_text(source), "bullets": shown, "required_skills": wanted, "left_out": left_out,
+                                  "core_skills": core, "base_skills": [i for c in base for i in c["items"]],
                                   **({"earlier_requests": notes} if notes else {})}, stable=stable)
         asked = {tailoring.flat(k) for k in job.get("must_skills") or []}
         odd = [{"term": str(o.get("term")), "profile": str(o.get("profile") or "")[:80], "posting": str(o.get("posting") or "")[:80]}
@@ -545,6 +559,7 @@ class Workflow:
         categories = tailoring.place(categories, [], left_out)
         if tailoring.missing_skills(categories, wanted):
             categories = await self.arrange(model, categories, wanted, keywords)
+        categories = tailoring.with_core(categories, core, base)
         changes, rejected = tailoring.review_bullets(found.get("bullets"), bullets, facts, keywords)
         if rejected:
             self.detail(jid, f"Asking for another try on {len(rejected)} bullet{'s' if len(rejected) > 1 else ''}")
@@ -564,9 +579,18 @@ class Workflow:
         """(skills that must be on this resume, skills that must not): the posting's keywords your profile has, plus
         the ones you added yourself, minus the ones you took off."""
         skip = {tailoring.flat(s) for s in job.get("skip_skills") or []}
-        usable = (tailoring.ats(job.get("keywords"), self.master_text(), profile) or {}).get("addable", [])
+        report = tailoring.ats(job.get("keywords"), self.master_text(), profile) or {}
+        own = self.own_skills(profile)[0]  # keywords already in your skills section must survive the rewrite of that section
+        usable = [*report.get("addable", []), *(k for k in report.get("found", []) if own and tailoring.on_resume(k, own))]
         wanted = list({tailoring.flat(k): k for k in [*(job.get("must_skills") or []), *usable]}.values())
         return [w for w in wanted if tailoring.flat(w) not in skip], list(job.get("skip_skills") or [])
+
+    def own_skills(self, profile, left_out=()):
+        """(your own resume's skills by category, the ones that are never cut), without what you took off this resume."""
+        settings, gone = self.store.settings(), {tailoring.flat(s) for s in left_out}
+        base = [{**c, "items": [i for i in c["items"] if tailoring.flat(i) not in gone]} for c in base_skills(latex_source(self.store)["text"], settings)]
+        core = [s.strip() for s in str(settings.get("core_skills") or "").split(",") if s.strip()]
+        return base, [s for s in core if tailoring.flat(s) not in gone and tailoring.supported(s, profile)]
 
     async def arrange(self, model, categories, add, keywords):
         """`add` put into the fitting categories. The AI only sorts; if it can't answer, they go where there is room."""
@@ -624,7 +648,7 @@ class Workflow:
         skip = [s for s in job.get("skip_skills") or [] if tailoring.flat(s) not in gone | added] + remove
         keep = [k for k in p.get("keep") or [] if tailoring.flat(k) not in gone | added] + add
         old_bullets = {c["id"]: c["after"] for c in p.get("bullets") or [] if c.get("on")}
-        await self.build(jid, {"categories": categories, "wanted_categories": categories, "bullets": changes, "keep": keep,
+        await self.build(jid, {"categories": categories, "wanted_categories": categories, "bullets": changes, "keep": keep, "off": remove,
                                "other_meaning": [o for o in p.get("other_meaning") or [] if tailoring.flat(o["term"]) not in added]})
         package = self.store.job(jid)["package"]
         answer = revision_summary(before, package, add, remove, old_bullets, problems, reply)
@@ -642,7 +666,13 @@ class Workflow:
         self.stage(jid, "Fitting to one page", "Compiling the PDF and keeping what fits")
         profile, master = self.store.profile_text(), self.master_text()
         edits = tailoring.edits_for(core["bullets"], resume_bullets(latex_source(self.store)["text"]))
+        job = self.store.job(jid)
+        off = [*(job.get("skip_skills") or []), *core.get("off", []), *(o["term"] for o in core.get("other_meaning") or [])]
+        base, always = self.own_skills(profile, off)
+        names = lambda skills: {tailoring.flat(tailoring.display(s)) for s in skills}  # noqa: E731
+        own = [i for c in base for i in c["items"]]
         result = await build_resume(self.store, jid, profiledoc.skills_list(profile), categories=core["categories"], edits=edits,
+                                    base=names(own), core=names(always), fill=lambda cats: tailoring.fill_lines(cats, base, SKILL_LINE, off),
                                     keep={tailoring.flat(tailoring.display(k)) for k in (core.get("keep") or (self.store.job(jid).get("package") or {}).get("keep") or [])})
         if edits and not result.get("edits_kept", True):
             core["bullets"], edits = [{**c, "on": False} for c in core["bullets"]], []
@@ -652,8 +682,9 @@ class Workflow:
         keywords = job.get("keywords") or []
         before, after = tailoring.ats(keywords, master, profile), tailoring.ats(keywords, text, profile)
         package = dict(job.get("package") or {})
-        package.update(core)
-        package.update({"resume": result, "categories": result["categories"], "accepted_edits": edits, "match": None,
+        package.update({k: v for k, v in core.items() if k != "off"})
+        package.update({"left_out_skills": [i for i in own if not tailoring.on_resume(tailoring.display(i), result["categories"])] if result["categories"] else [],
+                        "resume": result, "categories": result["categories"], "accepted_edits": edits, "match": None,
                         "selected_skills": [i for c in result["categories"] for i in c["items"]], "resume_at": now(),
                         "ats": {**after, "before": before["percent"]} if after else None, "form_ready": False, "visual_reviewed": False})
         self.store.update(jid, {"package": package, "undecided": False, "error": ""})
@@ -665,22 +696,56 @@ class Workflow:
         return sorted(chosen, key=lambda p: p != settings["provider"])
 
     async def score(self, jid, model, profile, job):
-        """The match score, from every chosen AI at once. One that is out of credits, signed out or stuck is left out
-        of the average and named; when none of them answers, the main AI's backup does."""
-        names = self.scorers()
-        if not names:
-            return await fitmod.evaluate(model, profile, job)
+        """The match score. Every chosen AI judges the same stored checklist and the scores are averaged. An AI's
+        verdicts are kept and reused while the posting and your profile stay the same, so scoring again only asks the
+        ones that never answered. One that is out of credits, signed out or stuck is left out and named; when none
+        of them answers, the main AI's backup does."""
+        posting = job.get("description") or ""
+        try:
+            checklist = await self.checklist(jid, model, job)
+        except Exception as exc:
+            return {**fitmod.shape({}), "error": str(exc)[:300]}
+        key, saved = fitmod.answer_key(checklist, posting, profile), dict(job.get("fit_answers") or {})
+        ids = digest(checklist)
 
-        async def ask(name):
-            alone = Model(self.store, jid, only=name)
+        async def ask(name, asked):
+            old = saved.get(name) or {}
+            if old.get("key") == key:
+                return fitmod.report(checklist, old["answer"])
+            earlier = [{"id": i, **v} for i, v in old["answer"]["verdicts"].items()] if old.get("checklist") == ids else None
             try:
-                return AI_NAMES[name], await asyncio.wait_for(fitmod.evaluate(alone, profile, job), SCORE_WAIT)
+                answer = await asyncio.wait_for(fitmod.judge(asked, profile, job, checklist, earlier), SCORE_WAIT)
             except asyncio.TimeoutError:
-                return AI_NAMES[name], {**fitmod.shape({}), "error": f"No answer within {SCORE_WAIT // 60} minutes."}
-        reports = await asyncio.gather(*(ask(n) for n in names))
-        if all(r.get("score") is None for _, r in reports) and self.store.settings()["provider"] not in names:
-            return await fitmod.evaluate(model, profile, job)
-        return fitmod.combine(reports)
+                return {**fitmod.shape({}), "error": f"No answer within {SCORE_WAIT // 60} minutes."}
+            except Exception as exc:
+                return {**fitmod.shape({}), "error": str(exc)[:300]}
+            saved[name] = {"key": key, "checklist": ids, "answer": answer}
+            return fitmod.report(checklist, answer)
+        names = self.scorers()
+        reports = await asyncio.gather(*(ask(n, Model(self.store, jid, only=n)) for n in names))
+        if any(r.get("score") is not None for r in reports):
+            result = fitmod.combine([(AI_NAMES[n], r) for n, r in zip(names, reports)])
+        elif names and self.store.settings()["provider"] in names:
+            return fitmod.combine([(AI_NAMES[n], r) for n, r in zip(names, reports)])
+        else:
+            result = await ask("main", model)
+        self.store.update(jid, {"fit_answers": saved}, invalidate=False)
+        return result
+
+    async def checklist(self, jid, model, job):
+        """The posting's requirements, listed once and kept: the yardstick must not change between two scorings."""
+        of = digest(re.sub(r"\s+", " ", job.get("description") or "").strip())
+        kept = job.get("fit_checklist") or {}
+        if kept.get("of") == of and kept.get("items"):
+            return kept["items"]
+        rows = ((job.get("fit") or {}).get("requirements") or []) if not kept else []
+        same_posting = (self.store.job(jid).get("description") or "") == (job.get("description") or "")
+        # a job scored before checklists existed keeps the requirements it was scored on
+        items = fitmod.clean_checklist(rows) if same_posting and len(rows) >= 5 else await fitmod.make_checklist(model, job)
+        if not items:
+            raise ValueError("No requirements were found in this posting, so it can't be scored. If the text looks wrong, paste the description.")
+        self.store.update(jid, {"fit_checklist": {"of": of, "items": items}}, invalidate=False)
+        return items
 
     def evaluate_fit(self, jid, company, report):
         """Record the fit report and the gates that need your acknowledgment: hard stops, a company you marked
@@ -743,7 +808,7 @@ class Workflow:
         run again: a letter with unsupported numbers is never used; unverified names are shown to the reviewer."""
         found = await model.json(task, data, stable=stable)
         letter = plain(found.get("letter") or "")
-        result, tone = fact_check(letter, sources), voice.check(letter)
+        result, tone = fact_check(letter, sources), voice.check_letter(letter)
         problems = result["blocking"] + result["warnings"]
         if problems or tone:
             fix = []
@@ -757,9 +822,10 @@ class Workflow:
             candidate = plain(found.get("letter") or "")
             checked = fact_check(candidate, sources) if candidate else None
             # A rewrite that still carries unsupported numbers is no better than the draft; keep whichever is clean.
-            if candidate and (not checked["blocking"] or result["blocking"]):
+            clean = candidate and (not checked["blocking"] or result["blocking"])
+            if clean and (problems or len(voice.check_letter(candidate)) <= len(tone)):
                 letter, result = candidate, checked
-            tone = voice.check(letter)
+            tone = voice.check_letter(letter)
         result["voice"] = tone
         return letter, result
 
@@ -840,12 +906,39 @@ class Workflow:
         self.store.update(jid, {"package": package, "status": "advised", "mode": job.get("mode") or "advisor", "error": ""}, invalidate=False)
         self.store.event(jid, "Advice ready: tailored skills, resume PDF" + (", cover letter" if letter else "") + ", and likely questions.")
 
-    LETTER_TASK = """Draft a cover letter for this job (3-4 short paragraphs, 180 to 280 words, plain text, no placeholders or brackets).
-            Build it on one or two specific things the candidate did that match what this job needs, and say what they were.
-            Do not restate the resume or open with how excited the candidate is.
-            Use only facts from the profile; do not invent personal connections or company facts beyond the research given.
-            Follow the template's structure and tone when one is given. Return {"letter": "..."}.
-            """ + VOICE
+    LETTER_TASK = """Write the candidate's cover letter for this job. Return JSON {"picks": [...], "letter": "..."}.
+
+First fill `picks`: go through what this job actually has the person doing, then through everything in the profile (projects,
+internships, research, courses, awards, clubs, odd details), and choose the 2 things that say most about how this person would
+do THIS job. Each is {job_need, what_i_did, telling_detail}. The telling detail is something only this person would know: what
+kept breaking, a decision they made and why, who used the thing and for what. Prefer the surprising relevant match over the most
+impressive one. If the same two things would fit any other posting, choose again.
+
+Then write `letter` from those picks:
+- Open with the strongest match itself, a concrete thing the candidate built, found or fixed, and tie it to this job in the same breath.
+  Never open with who they are, what they study, the role they are applying to, or how they feel about it. School and
+  graduation date get half a sentence later, if anywhere.
+- Explain each pick the way you'd tell a smart friend over coffee: what the problem was, what I did, what happened. Then say plainly
+  what that has to do with something specific this team does, using a detail from the posting that no other posting would have.
+- Keep it light enough to say out loud. The opening is ONE problem, in words a friend outside engineering could picture ("the radio
+  would say it had changed settings when it hadn't"), before any product name. Stay with that one story for the whole first half. One idea
+  per sentence, at most one number per paragraph, and at most two technical terms per paragraph, only ones the posting also cares about.
+  Leave out part numbers, internal feature names and acronyms the reader wouldn't know. If a sentence lists three things, keep the best one.
+- One pick can get most of the space. Leave everything else out. This is not a tour of the resume, so no lists of tools.
+- Say why this job makes sense for the candidate, only from what `why_this_job` says or what they chose to build and study. With nothing to go on, let the story make the case and skip the why. If
+  `why_this_job` is given, it matters most: work it in using their words. Never make up a feeling, a childhood story or a connection.
+- If the posting requires a work status (such as U.S. person) and the profile has it, say so in one short sentence.
+- End on something real and short, such as what they would like to work on or talk through. No thanking for time and consideration.
+- 150 to 230 words, 3 or 4 short paragraphs. "Hi <company> team," first, the candidate's name alone on the last line. Plain text,
+  no brackets or placeholders.
+
+How it should sound: a real person writing an email they care about. Use I'm, didn't, that's. Mix short sentences with longer
+ones. Use everyday words and be specific. Read each sentence and ask whether the candidate would say it out loud; if not, reword
+it. No buzzwords, no corporate jargon, no em dashes, nothing that sounds like a press release. Don't grade yourself ("strong",
+"valuable", "hands-on experience") and don't explain what an experience taught you. Never use: "lines up with", "aligns with", "stood out
+to me", "I would welcome", "I am excited", "the kind of work I enjoy", "bring that approach".
+Every fact and number must come from the profile, `why_this_job` or the posting. Follow the template's structure when one is given, not its stock phrases.
+"""
 
     async def letter(self, jid):
         """Draft (or redraft) the cover letter on its own, from the Cover letter tab. Same prompt, fact-check and
@@ -861,8 +954,9 @@ class Workflow:
         company = await self.research_company(jid, model)
         self.stage(jid, "Drafting letter", "Writing a first draft from your profile and the posting")
         template = self.store.document_by_kind("cover_template")
-        letter, checked = await self.write_letter(jid, model, self.LETTER_TASK, {"template": (template or {}).get("text", "")},
-                                                  self.sources(profile, job), stable={"profile": profile, "job": job["description"], "company": company.get("research") or {}})
+        own = [*([job["letter_note"]] if job.get("letter_note") else []), *(job.get("resume_notes") or [])]  # your own words count as facts
+        letter, checked = await self.write_letter(jid, model, self.LETTER_TASK, {"template": (template or {}).get("text", ""), "why_this_job": job.get("letter_note", "")},
+                                                  [*self.sources(profile, job), *own], stable={"profile": profile, "job": job["description"], "company": company.get("research") or {}})
         if not letter:
             raise ValueError("The model returned an empty letter. Try again, or check the AI connection in Settings.")
         self.stage(jid, "Checking letter", "Building the PDF")
@@ -1055,10 +1149,7 @@ class Workflow:
                 template = self.store.document_by_kind("cover_template")
                 if template:
                     self.detail(jid, "Drafting the cover letter")
-                    letter, checked = await self.write_letter(jid, model, """Draft a cover letter using the supplied template's structure and tone.
-                    Use only verified experience; do not invent personal connections or company facts.
-                    Return {"letter": "plain text letter"}. No Markdown or LaTeX.
-                    """ + VOICE, {"template": template["text"]}, self.sources(profile, job), stable={"profile": profile, "job": job["description"]})
+                    letter, checked = await self.write_letter(jid, model, self.LETTER_TASK, {"template": template["text"]}, self.sources(profile, job), stable={"profile": profile, "job": job["description"]})
                     package["letter_check"] = checked
                     if checked["blocking"]:  # never attach a letter with numbers the profile does not back
                         package["unresolved"] = ["The drafted cover letter contains claims not in your profile (" + fact_describe(checked) + "). Add the facts to your profile or write the letter yourself, then resume."]

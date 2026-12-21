@@ -1,6 +1,6 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
 import {ArrowUpRight, Check, CircleAlert, Link2, LoaderCircle, Moon, Search, Square, Sun, X} from 'lucide-react';
-import {ago, api, date, hasToken, Obj} from './api';
+import {ago, api, date, hasToken, matches, Obj, webLink} from './api';
 import {Button, Logo} from './ui';
 import {Profile} from './screens/Profile';
 import {SimpleJob, tone} from './screens/SimpleJob';
@@ -9,6 +9,8 @@ import {SimpleSettings} from './screens/SimpleSettings';
 const NAV = [['jobs', 'Jobs'], ['profile', 'Profile'], ['settings', 'Settings']] as const;
 const TABS = [['decide', 'To decide'], ['saved', 'Saved'], ['applied', 'Applied']] as const;
 const EMPTY: Obj = {decide: 'Nothing to decide. Paste a job link above to score it.', saved: 'No saved jobs yet. Open a scored job and choose Apply.', applied: 'Nothing applied to yet.'};
+type How = 'one' | 'many' | 'text';
+const HOW: [How, string][] = [['one', 'One link'], ['many', 'Several'], ['text', 'Description']];
 const UNDO_MS = 7000;
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const readTheme = () => {try {return localStorage.getItem('theme') === 'dark' ? 'dark' : 'light';} catch {return 'light';}};
@@ -29,7 +31,7 @@ export function stageOf(j: Obj, progress?: Obj): 'decide' | 'saved' | 'applied' 
 export default function Simple() {
   const lastState = useRef('');
   const [state, setState] = useState<Obj | null>(null), [screen, setScreen] = useState('jobs'), [tab, setTab] = useState<string>('decide');
-  const [theme, setTheme] = useState(readTheme), [links, setLinks] = useState(''), [many, setManyState] = useState(() => {try {return localStorage.getItem('paste') === 'many';} catch {return false;}}), [query, setQuery] = useState('');
+  const [theme, setTheme] = useState(readTheme), [links, setLinks] = useState(''), [how, setHowState] = useState<How>(() => {try {return HOW.find(([v]) => v === localStorage.getItem('paste'))?.[0] || 'one';} catch {return 'one';}}), [post, setPost] = useState({text: '', url: '', company: '', title: ''}), [query, setQuery] = useState('');
   const [detail, setDetail] = useState<string | null>(null), [busy, setBusy] = useState(''), [notice, setNotice] = useState(''), [error, setError] = useState('');
   const [removing, setRemoving] = useState<{id: string, name: string}[]>([]);
   const timers = useRef<Record<string, number>>({});
@@ -64,7 +66,8 @@ export default function Simple() {
   if (!state) return <div className="boot"><div className="boot-core"><img src="/favicon.svg" alt="" className="boot-mark"/><h2>Loading</h2>
     {error ? <p className="error-text">{error}</p> : <LoaderCircle className="spin"/>}</div></div>;
 
-  const setMany = (on: boolean) => {setManyState(on); try {localStorage.setItem('paste', on ? 'many' : 'one');} catch {/* private mode */}};
+  const many = how === 'many';
+  const setHow = (v: How) => {setHowState(v); try {localStorage.setItem('paste', v);} catch {/* private mode */}};
   const found = linksIn(links);
   const add = (text: string) => {
     const urls = linksIn(text);
@@ -82,6 +85,12 @@ export default function Simple() {
       if (!r.imported.length && r.duplicates.length === 1) setDetail(r.duplicates[0]);
     });
   };
+  const enough = post.text.trim().length >= 200, linkOk = !post.url.trim() || webLink(post.url.trim());
+  const addText = () => run('add', async () => {
+    const r = await api('/jobs/paste', 'POST', {...post, text: post.text.slice(0, 40000), url: post.url.trim()});
+    setPost({text: '', url: '', company: '', title: ''}); setTab('decide');
+    if (r.created) setNotice('Scoring 1 job.'); else setDetail(r.id);
+  });
   // Deleting is permanent on the server, so it only happens once the Undo button is gone.
   const remove = (j: Obj) => {
     setDetail(null);
@@ -97,7 +106,7 @@ export default function Simple() {
   const groups: Record<string, Obj[]> = {decide: [], saved: [], applied: []};
   jobs.forEach(j => groups[stageOf(j, state.progress?.[j.id])].push(j));
   const q = query.trim().toLowerCase();
-  const shown = q ? jobs.filter(j => `${j.company} ${j.title}`.toLowerCase().includes(q)) : groups[tab];
+  const shown = q ? jobs.filter(j => matches(j, q)) : groups[tab];
   const active = jobs.find(j => j.id === detail);
   const companyOf = (j: Obj) => (state.companies || []).find((c: Obj) => c.id === j.company_id);
 
@@ -116,11 +125,19 @@ export default function Simple() {
       {error && <div className="alert" role="alert"><CircleAlert size={18}/><span>{error}</span><button onClick={() => setError('')} aria-label="Dismiss error"><X size={15}/></button></div>}
 
       {screen === 'jobs' && <div className="dash">
-        <form className="paste" onSubmit={e => {e.preventDefault(); add(links);}}>
-          <div className="paste-head"><h1><label htmlFor="links">{many ? 'Paste your job links' : 'Paste a job link'}</label></h1>
-            <div className="segmented" role="group" aria-label="How many links">{[[false, 'One'], [true, 'Several']].map(([v, t]) =>
-              <button type="button" key={String(v)} className={many === v ? 'on' : ''} aria-pressed={many === v} onClick={() => {setMany(v as boolean); document.getElementById('links')?.focus();}}>{t}</button>)}</div></div>
-          {many ? <div className="paste-many">
+        <form className="paste" onSubmit={e => {e.preventDefault(); if (how !== 'text') add(links); else if (enough && linkOk) addText();}}>
+          <div className="paste-head"><h1><label htmlFor="links">{how === 'text' ? 'Paste a job description' : many ? 'Paste your job links' : 'Paste a job link'}</label></h1>
+            <div className="segmented" role="group" aria-label="What to paste">{HOW.map(([v, t]) =>
+              <button type="button" key={v} className={how === v ? 'on' : ''} aria-pressed={how === v} onClick={() => {setHow(v); document.getElementById('links')?.focus();}}>{t}</button>)}</div></div>
+          {how === 'text' ? <div className="paste-many paste-text">
+            <textarea id="links" key="text" autoFocus rows={8} maxLength={40000} value={post.text} disabled={busy === 'add'} placeholder="Copy the whole description from the posting and paste it here." onChange={e => setPost({...post, text: e.target.value})}/>
+            <div className="paste-extra">
+              <input aria-label="Job link" placeholder="Link, to open it later (optional)" value={post.url} disabled={busy === 'add'} onChange={e => setPost({...post, url: e.target.value})}/>
+              <input aria-label="Company" placeholder="Company (optional)" maxLength={200} value={post.company} disabled={busy === 'add'} onChange={e => setPost({...post, company: e.target.value})}/>
+              <input aria-label="Job title" placeholder="Job title (optional)" maxLength={200} value={post.title} disabled={busy === 'add'} onChange={e => setPost({...post, title: e.target.value})}/></div>
+            <div className="paste-foot"><span className="small muted" aria-live="polite">{!linkOk ? 'The link should start with https://' : post.text.trim() && !enough ? 'That looks too short. Paste the whole description.' : 'For sites the app can’t read. Company and title are found in the text if you leave them empty.'}</span>
+              <button className="cream" disabled={!enough || !linkOk || !!busy}>{busy === 'add' ? <LoaderCircle size={15} className="spin"/> : null}Add and score</button></div>
+          </div> : many ? <div className="paste-many">
             <textarea id="links" key="many" autoFocus rows={7} value={links} disabled={busy === 'add'} placeholder={'One per line, or separated by commas or spaces.\nhttps://company.com/careers/job/…\nhttps://job-boards.greenhouse.io/…'}
               onChange={e => setLinks(e.target.value)}
               onKeyDown={e => {if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {e.preventDefault(); if (found.length) add(links);}}}
@@ -143,15 +160,15 @@ export default function Simple() {
         <section className="board">
           <div className="rule-head">
             <div className="filters" role="tablist">{TABS.map(([id, title]) => <button key={id} role="tab" aria-selected={!q && tab === id} className={!q && tab === id ? 'on' : ''} onClick={() => {setTab(id); setQuery('');}}>{title} <em>{groups[id].length}</em></button>)}</div>
-            <label className="search"><Search size={14}/><input placeholder="Search all jobs" aria-label="Search all jobs" value={query} onChange={e => setQuery(e.target.value)}/></label>
+            <label className="search"><Search size={14}/><input placeholder="Search name or #number" aria-label="Search all jobs" value={query} onChange={e => setQuery(e.target.value)}/></label>
           </div>
           {shown.length === 0 ? <p className="col-empty">{q ? 'No matches.' : EMPTY[tab]}</p> : <div className="rows">{shown.map(j => {
             const p = state.progress?.[j.id], stage = stageOf(j, p), keywords = j.package?.ats?.percent ?? j.ats?.percent;
             return <div className="row" key={j.id} role="button" tabIndex={0} onClick={() => setDetail(j.id)} onKeyDown={e => {if (e.key === 'Enter' && e.target === e.currentTarget) setDetail(j.id);}}>
               {p?.operation === 'research' ? <LoaderCircle size={20} className="spin muted"/> : j.fit_score != null
                 ? <span className={'score fit-' + tone(j.fit_score)[0]} title={`Match ${j.fit_score} out of 5`}>{j.fit_score.toFixed(1)}</span> : <span className="score none" title="Not scored">–</span>}
-              <span className="serif company"><Logo company={companyOf(j)} name={j.company} size={30}/><span>{j.company}</span></span>
-              <span className="row-main"><span className="title">{j.title && j.title !== 'Untitled opportunity' ? j.title : p ? 'Reading the posting' : j.url.replace(/^https?:\/\/(www\.)?/, '')}</span>
+              <span className="serif company"><Logo company={companyOf(j)} name={j.company} size={30}/><span>{j.company}<span className="job-no">#{j.number}</span></span></span>
+              <span className="row-main"><span className="title">{j.title && j.title !== 'Untitled opportunity' ? j.title : p ? 'Reading the posting' : !webLink(j.url) ? 'Pasted description' : j.url.replace(/^https?:\/\/(www\.)?/, '')}</span>
                 <span className="sub">{p ? p.detail || p.stage : j.error && !j.fit ? <span className="amber">Couldn’t read this posting. Open to fix.</span> : j.fit?.summary || j.summary || ''}</span></span>
               <span className="row-ats">{keywords != null && <><b>{keywords}%</b> ATS</>}</span>
               <span className="row-end" onClick={e => e.stopPropagation()}>{stage === 'applied' ? <span className={'status s-' + (j.action_required ? 'needs_attention' : j.status)}><i/>{j.action_required ? 'Reply needed' : ({rejected: 'Rejected', offer: 'Offer', uncertain: 'Check outcome'} as Obj)[j.status] || `Applied ${date(j.submitted_at || j.created_at)}`}</span>

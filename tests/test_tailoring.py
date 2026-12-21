@@ -254,11 +254,27 @@ async def test_profile_keywords_always_reach_the_resume_and_can_be_changed(store
     assert "Verilog" in again and "MATLAB" not in again
 
 
-async def test_match_score_is_the_average_of_the_ais_that_answer(store, monkeypatch):
+CHECKLIST = [{"text": t, "importance": i, "tier": "structural", "quote": "Requirements"}
+             for t, i in (("Python", "critical"), ("MATLAB", "high"), ("ESP32", "meaningful"), ("Verilog", "high"), ("Teamwork", "low"))]
+
+
+def verdicts(data, *matches):
+    return {"verdicts": [{"id": c["id"], "match": m, "evidence": "x"} for c, m in zip(data["checklist"], matches)], "summary": "s"}
+
+
+async def test_every_ai_judges_one_checklist_and_scoring_again_changes_nothing(store, monkeypatch):
+    from jobapplier import fit
+    calls, down = [], {"codex"}
+
     async def answer(self, task, data, stable=None, **kw):
-        if self.only == "codex":
+        calls.append((self.only, "list" if task == fit.CHECKLIST_TASK else "judge", data.get("earlier_verdicts")))
+        if task == fit.CHECKLIST_TASK:
+            assert "profile" not in str(stable) and "profile" not in data  # the list is made without seeing the candidate
+            return {"requirements": CHECKLIST}
+        if self.only in down:
             raise ValueError("Your ChatGPT limit is used up until 6:59 PM.")
-        return {"score": {"claude": 4.0, "gemini": 3.5}[self.only], "requirements": [], "summary": self.only}
+        n = len(calls)  # a model that changes its mind every time it is asked
+        return {**verdicts(data, "strong", "strong", "strong", "missing" if n % 2 else "partial", "unknown"), "score": n % 5}
     monkeypatch.setattr(ai.Model, "json", answer)
     monkeypatch.setattr(wf_module, "TOOLS", {k: lambda: "/usr/bin/x" for k in ("codex", "claude", "gemini")})
     store.set("settings", {**store.settings(), "provider": "claude", "model": "claude-opus-5-5"})
@@ -266,10 +282,179 @@ async def test_match_score_is_the_average_of_the_ais_that_answer(store, monkeypa
     jid = store.add_job("https://jobs.example.com/avg")[0]["id"]
     store.update(jid, {"description": POSTING})
     await wf.run(jid, "score")
-    job = store.job(jid)
-    assert job["fit_score"] == 3.8 and job["fit"]["summary"] == "claude"
-    assert [(s["name"], s["score"]) for s in job["fit"]["scores"]] == [("Claude", 4.0), ("ChatGPT", None), ("Gemini", 3.5)]
-    assert "6:59 PM" in job["fit"]["scores"][1]["error"]
+    first = store.job(jid)
+    scores = {s["name"]: s["score"] for s in first["fit"]["scores"]}
+    assert scores["ChatGPT"] is None and "6:59 PM" in next(s["error"] for s in first["fit"]["scores"] if s["name"] == "ChatGPT")
+    assert first["fit_score"] == round((scores["Claude"] + scores["Gemini"]) / 2 + 1e-9, 1)
+    before = len(calls)
+    await wf.run(jid, "score")
+    assert store.job(jid)["fit_score"] == first["fit_score"] and [c[0] for c in calls[before:]] == ["codex"]  # only the missing one is asked
+    down.clear()
+    await wf.run(jid, "score")
+    full, before = store.job(jid)["fit_score"], len(calls)
+    await wf.run(jid, "score")
+    assert store.job(jid)["fit_score"] == full and len(calls) == before  # everyone answered: nothing to ask
+    store.save_profile_text(PROFILE + "\n- Verilog\n", "edit")
+    await wf.run(jid, "score")
+    assert len(calls) == before + 3 and all(c[1] == "judge" and c[2] for c in calls[before:])  # same list, earlier verdicts shown
+
+
+def test_the_score_is_arithmetic_on_the_verdicts():
+    from jobapplier import fit
+    rows = lambda *m: [{"importance": i, "match": x} for i, x in zip(("critical", "high", "low"), m)]  # noqa: E731
+    assert fit.points(rows("strong", "strong", "strong")) == 5 and fit.points(rows("missing", "missing", "missing")) == 1
+    assert fit.points(rows("strong", "missing", "strong")) > fit.points(rows("missing", "strong", "strong"))
+    assert fit.points([]) is None
+
+
+async def test_a_pasted_description_is_scored_without_a_link(tmp_path, monkeypatch):
+    from jobapplier.app import create_app
+    from jobapplier.store import PASTED
+    from jobapplier.tracker import Tracker
+    started = []
+    monkeypatch.setattr(Workflow, "start", lambda self, jid, op: started.append((jid, op)))
+    with TestClient(create_app(tmp_path), base_url="http://127.0.0.1") as client:
+        client.headers["x-workspace-token"] = client.get("/api/bootstrap").json()["token"]
+        s = Store(tmp_path)
+        post = lambda **kw: client.post("/api/jobs/paste", json={"text": POSTING, **kw})  # noqa: E731
+        assert post(text="too short").status_code == 422
+        a = post(company="Neuralink", title="Intern").json()
+        job = s.job(a["id"])
+        assert a["created"] and job["url"].startswith(PASTED) and job["company"] == "Neuralink" and job["undecided"]
+        assert job["pasted_description"].startswith("Title: Intern\nCompany: Neuralink\n\n") and started == [(a["id"], "research")]
+        assert Tracker(s).values(job)["url"] == ""
+        assert post().json() == {"id": a["id"], "created": False}  # the same text again is the same job
+        link = "https://neuralink.com/careers/apply"
+        unread = s.add_job(link)[0]
+        assert post(url=link).json()["id"] == unread["id"]  # a link that could not be read is filled in
+        s.update(unread["id"], {"description": POSTING, "fit_score": 4.0})
+        other = post(url=link, text="A different role on the same careers page. " * 10).json()
+        assert other["created"] and s.job(other["id"])["url"].startswith(link + "#pasted=")
+        assert "pasted_description" not in client.get("/api/state").json()["jobs"][0]
+
+
+async def test_a_page_without_a_job_in_it_asks_for_the_description(store, monkeypatch):
+    async def form(url):
+        return {"url": url, "title": "", "text": "First name Last name Upload resume " * 30, "posting": {}}
+
+    async def nothing(self, task, data, **kw):
+        return {"title": "", "requirements": [], "keywords": []}
+    monkeypatch.setattr(wf_module, "fetch_text", form)
+    monkeypatch.setattr(ai.Model, "json", nothing)
+    jid = store.add_job("https://jobs.example.com/form")[0]["id"]
+    await Workflow(store, None, None).run(jid, "research")
+    assert "paste it here" in store.job(jid)["error"] and store.job(jid)["fit_score"] is None
+
+
+async def test_a_dropped_connection_never_escapes_the_background_sync(store, monkeypatch):
+    import httpx
+
+    from jobapplier import tracker as tracker_module
+    from jobapplier.tracker import Tracker
+    tries = []
+
+    def drop(request):
+        tries.append(request.method)
+        raise httpx.ReadError("")
+    original = httpx.AsyncClient
+    monkeypatch.setattr(tracker_module.httpx, "AsyncClient", lambda **kw: original(transport=httpx.MockTransport(drop), **kw))
+    monkeypatch.setattr(tracker_module, "secret", lambda name: "https://script.google.com/macros/s/x/exec#" + "t" * 40)
+    pause = asyncio.sleep
+    monkeypatch.setattr(tracker_module.asyncio, "sleep", lambda s: pause(0))
+    monkeypatch.setattr(wf_module, "SHEET_DELAY", 0)
+    store.set("settings", {**store.settings(), "sheet_sync_enabled": True})
+    jid = store.add_job("https://jobs.example.com/net")[0]["id"]
+    wf = Workflow(store, None, Tracker(store))
+    wf.sync_soon(jid)
+    await wf.sheet_task
+    assert tries == ["GET"] * 4 and "connection to Google Sheets dropped" in store.job(jid)["sync_error"]
+    tries.clear()
+    with pytest.raises(ValueError, match="dropped"):
+        await wf.sheets.request("POST", {"updates": []})
+    assert tries == ["POST"]  # a write is never repeated blindly
+
+
+def test_base_skills_are_read_from_the_resume():
+    source = TEX.replace("Python, C/C++\\par", "Python, C/C++, I\\textsuperscript{2}C,\nSDR (Pluto, AIR-T)\\par")
+    assert documents.base_skills(source, {}) == [{"name": "Programming", "items": ["Python", "C/C++", "I2C", "SDR (Pluto, AIR-T)"]}]
+
+
+def test_core_skills_stay_and_your_own_go_after_the_extras():
+    base = [{"name": "Programming", "items": ["Python", "C/C++", "Git"]}, {"name": "Fabrication", "items": ["Fusion 360", "laser cutting"]}]
+    cats = tailoring.with_core([{"name": "Code", "items": ["Verilog", "Git"]}, {"name": "Shop", "items": ["Fusion 360"]}], ["Python", "C/C++", "Git"], base)
+    assert cats == [{"name": "Code", "items": ["Verilog", "Git", "Python", "C/C++"]}, {"name": "Shop", "items": ["Fusion 360"]}]
+    full = tailoring.fill_lines(cats, base, 98)
+    assert full[1]["items"] == ["Fusion 360", "Laser cutting"] and tailoring.fill_lines(cats, base, 98, ["laser cutting"]) == cats
+    assert tailoring.fill_lines(cats, base, 18) == cats  # no room on the line, so nothing is added
+    cats, order = [{"name": "A", "items": ["Extra", "Fusion 360", "Verilog", "Python"]}], []
+    while sum(len(c["items"]) for c in cats) > 1:
+        cats, item = documents.trim_line(cats, {"verilog"}, {"fusion 360", "python"}, {"python"})
+        order.append(item)
+    assert order == ["A: Extra", "A: Fusion 360", "A: Verilog"] and cats[0]["items"] == ["Python"]
+
+
+@latex
+async def test_what_you_pick_first_is_on_the_first_resume(tmp_path, monkeypatch):
+    from jobapplier.app import create_app
+    ran = []
+    monkeypatch.setattr(Workflow, "start", lambda self, jid, op: ran.append(op))
+    with TestClient(create_app(tmp_path), base_url="http://127.0.0.1") as client:
+        client.headers["x-workspace-token"] = client.get("/api/bootstrap").json()["token"]
+        s = Store(tmp_path)
+        documents.save_latex_source(s, TEX)
+        s.save_profile_text(PROFILE, "seed")
+        s.set("profile_meta", {**s.get("profile_meta", {}), "verified": True})
+        jid = s.add_job("https://jobs.example.com/first")[0]["id"]
+        s.update(jid, {"description": POSTING, "keywords": ["Python", "MATLAB", "ESP32", "Verilog"], "status": "saved"})
+        assert client.post(f"/api/jobs/{jid}/resume", json={"add": ["Cobol"]}).status_code == 400
+        r = client.post(f"/api/jobs/{jid}/resume", json={"add": ["Verilog"], "skip": ["ESP32"], "text": "I also used LabVIEW"})
+        assert r.status_code == 200 and ran == ["resume"] and "- Verilog" in s.profile_text()
+        asked = {}
+
+        async def answer(self, task, data, stable=None, **kw):
+            asked.update(data)
+            return TAILORED
+        monkeypatch.setattr(ai.Model, "json", answer)
+        await Workflow(s, None, None).run(jid, "resume")
+        job = s.job(jid)
+        assert job["error"] == "" and job["package"]["ats"]["found"] == ["Python", "MATLAB", "Verilog"]
+        assert "ESP32" in asked["left_out"] and asked["earlier_requests"] == ["I also used LabVIEW"]
+        assert {"Python", "C/C++", "MATLAB", "Linux"} <= set(job["package"]["selected_skills"])  # Git isn't in this profile, so it isn't claimed
+
+
+def test_letter_check_catches_stock_lines():
+    bad = "I am a junior studying ECE and I am applying for this role. That lines up closely with your work. Thank you for your time and consideration."
+    assert len(voice.check_letter(bad)) >= 3 and "too long" in " ".join(voice.check_letter("word " * 300))
+    assert voice.check_letter("Hi Acme team,\n\nThe radio kept lying to us. I'd ask for one gain setting and it would use another, so I had it read "
+                              "every setting back.\n\nMustafa Omran") == []
+
+
+async def test_a_refused_account_is_remembered_until_it_answers(store, monkeypatch):
+    state = {"ok": False}
+
+    async def run(self, args, prompt, timeout, name, env=None):
+        if state["ok"]:
+            return 0, b'{"result": "{}", "usage": {}}', b""
+        return 1, b'{"is_error": true, "result": "Your organization has disabled Claude subscription access for Claude Code"}', b""
+
+    async def signed(provider):
+        return True, ""
+    monkeypatch.setattr(ai, "claude_path", lambda: "/usr/bin/x")
+    monkeypatch.setattr(ai.Model, "_run", run)
+    monkeypatch.setattr(ai, "signed_in", signed)
+    ready, why = await ai.check_ai(store, "claude", test=True)
+    assert not ready and "Reconnect" in why and await ai.check_ai(store, "claude") == (False, why)
+    state["ok"] = True
+    assert await ai.check_ai(store, "claude", test=True) == (True, "") and await ai.check_ai(store, "claude") == (True, "")
+
+
+def test_reconnect_opens_the_tools_own_sign_in(store, monkeypatch):
+    opened = []
+    monkeypatch.setattr(ai.sys, "platform", "darwin")
+    monkeypatch.setitem(ai.TOOLS, "claude", lambda: "/opt/my tools/claude")
+    monkeypatch.setattr(ai.subprocess, "run", lambda args, **kw: opened.append(args))
+    ai.reconnect(store, "claude")
+    assert opened[0][:3] == ["open", "-a", "Terminal"] and "'/opt/my tools/claude' auth login" in (store.root / "reconnect.command").read_text()
 
 
 def test_clicking_a_keyword_you_have_saves_it_to_the_profile(tmp_path, monkeypatch):
@@ -285,3 +470,48 @@ def test_clicking_a_keyword_you_have_saves_it_to_the_profile(tmp_path, monkeypat
         assert client.post(f"/api/jobs/{jid}/revise", json={"add": ["Verilog", "MATLAB"]}).status_code == 200
         text = s.profile_text()
         assert "- Verilog" in text and text.count("MATLAB") == 1
+
+
+def test_every_posting_gets_a_number_that_is_never_reused(tmp_path):
+    s = Store(tmp_path)
+    a, b = (s.add_job(f"https://jobs.example.com/{i}")[0] for i in range(2))
+    assert (a["number"], b["number"]) == (1, 2) and s.add_job("https://jobs.example.com/0")[0]["number"] == 1
+    s.delete_job(b["id"])
+    assert s.add_job("https://jobs.example.com/3")[0]["number"] == 3
+    for url, at in (("old-late", "2026-02-01"), ("old-early", "2026-01-01")):  # added before numbers existed
+        job = s.add_job(f"https://jobs.example.com/{url}")[0]
+        s.put_job({**{k: v for k, v in job.items() if not k.startswith("number")}, "created_at": at})
+    numbers = {j["url"].rsplit("/")[-1]: j["number"] for j in Store(tmp_path).jobs()}
+    assert numbers["0"] == 1 and numbers["old-early"] < numbers["old-late"] and len(set(numbers.values())) == 4
+
+
+def test_two_macs_settle_on_the_same_numbers(tmp_path):
+    from jobapplier.sync import Sync
+    a, b = Store(tmp_path / "a"), Store(tmp_path / "b")
+    for s in (a, b):
+        s.set("settings", {**s.settings(), "sync_folder": str(tmp_path / "shared")})
+    sa, sb = Sync(a, lambda: "pw"), Sync(b, lambda: "pw")
+    first = a.add_job("https://jobs.example.com/a")[0]
+    b.add_job("https://jobs.example.com/b")  # both are #1
+    for _ in range(3):
+        for sync in (sa, sb):
+            sync.store.set("sync_state", {})  # read the other Mac again
+            sync.pull()
+            sync.push()
+    numbers = [{j["id"]: j["number"] for j in s.jobs()} for s in (a, b)]
+    assert numbers[0] == numbers[1] and sorted(numbers[0].values()) == [1, 2] and numbers[0][first["id"]] == 1
+
+
+def test_the_tailored_pdf_is_named_after_you_the_company_and_the_number(tmp_path):
+    from jobapplier.app import create_app
+    with TestClient(create_app(tmp_path), base_url="http://127.0.0.1") as client:
+        client.get("/api/bootstrap")  # opening the dashboard sets the cookie that links rely on
+        s = Store(tmp_path)
+        s.save_profile_text("## Identity\n- First name: Mustafa\n- Last name: Omran\n", "seed")
+        jid = s.add_job("https://jobs.example.com/pdf")[0]["id"]
+        assert client.get(f"/api/jobs/{jid}/resume.pdf").status_code == 404
+        (tmp_path / "artifacts").mkdir(exist_ok=True)
+        (tmp_path / "artifacts" / "resume.pdf").write_bytes(b"%PDF-1.4")
+        s.update(jid, {"company": "Texas Instruments / TI", "package": {"resume": {"path": "artifacts/resume.pdf"}}})
+        header = client.get(f"/api/jobs/{jid}/resume.pdf").headers["content-disposition"]
+        assert header.startswith("inline") and "Mustafa%20Omran%20-%20Texas%20Instruments%20TI-1.pdf" in header.replace('"', "").replace(" ", "%20")

@@ -24,7 +24,7 @@ MAGIC = b"JAS1"
 FORMAT = 1
 DEFAULT_FOLDER = "~/Library/Mobile Documents/com~apple~CloudDocs/JobApplier Sync"
 # kv keys that describe this machine only, or that the sync itself maintains.
-LOCAL_KV = {"last_inference", "usage", "sync_state", "tombstones", "kv_times", "profile_meta", "company_map"}  # profile_meta travels with the profile text
+LOCAL_KV = {"last_inference", "ai_problems", "usage", "sync_state", "tombstones", "kv_times", "profile_meta", "company_map"}  # profile_meta travels with the profile text
 FILE_DIRS = ("documents", "artifacts", "logos")
 LOCAL_EVENTS = ("Synced ", "Backed up the workspace")  # about this Mac's sync, not about your search
 MAX_FILE = 25 * 1024 * 1024
@@ -282,8 +282,10 @@ class Sync:
                 continue  # the same link was added on both Macs; the local record stays
             if mine is None or job.get("updated_at", "") > mine.get("updated_at", ""):
                 job["revision"] = max(job.get("revision", 1), (mine or {}).get("revision", 0)) + 1
-                store.put_job(job)
+                store.put_job({**job, **store.same_number(mine, job)})
                 changed += 1
+            elif (kept := store.same_number(mine, job)) and kept["number"] != mine.get("number"):
+                store.keep_number(job["id"], kept)
         local_people = {p["id"]: p for p in store.people()}
         by_link = {p["profile_url"].lower(): p for p in local_people.values() if p.get("profile_url")}
         for person in snap.get("people", []):
@@ -314,12 +316,14 @@ class Sync:
         for k, item in snap.get("kv", {}).items():
             if k in LOCAL_KV:
                 continue
-            if k == "person_seq":
-                store.set(k, max(int(item["value"] or 0), int(store.get(k, 0) or 0)))
+            if k in {"person_seq", "job_seq"}:
+                if int(item["value"] or 0) > int(store.get(k, 0) or 0):  # only then, or the two Macs never settle
+                    store.set(k, item["value"], at=item.get("updated_at"))
                 continue
             if item.get("updated_at", "") > kv_times.get(k, ""):
                 store.set(k, item["value"], at=item.get("updated_at"))
                 changed += 1
+        store.number_jobs()  # postings from a Mac that numbers nothing yet, and numbers used on both
         profile = snap.get("profile") or {}
         meta = store.get("profile_meta", {})
         if profile.get("text") and profile.get("updated_at", "") > (meta.get("updated_at") or ""):

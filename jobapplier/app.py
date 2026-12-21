@@ -19,13 +19,14 @@ from . import profile as profiledoc
 from .ai import (
     HOSTED,
     TOOLS,
+    check_ai,
     claude_path,
     codex_path,
     gemini_path,
     local_base,
     model_list,
     ollama_models,
-    signed_in,
+    reconnect,
     start_ollama,
 )
 from .browser import Browser
@@ -36,7 +37,7 @@ from .networking import Networking
 from .security import save_secret, secret
 from .store import Store, normalize_company, now
 from .sync import Sync
-from .tailoring import supported
+from .tailoring import flat, supported
 from .tracker import FIELDS, SCRIPT, Tracker
 from .workflow import Workflow, fetch_text
 
@@ -51,6 +52,12 @@ class Pasted(BaseModel):
     text: str = Field(min_length=200, max_length=40000)
 
 
+class PastedJob(Pasted):
+    url: str = Field(default="", max_length=2000)  # optional: the posting's link, to open it later
+    title: str = Field(default="", max_length=200)
+    company: str = Field(default="", max_length=200)
+
+
 class Bullets(BaseModel):
     on: list[str] = Field(max_length=100)  # ids of the reworded bullets to use
 
@@ -58,6 +65,18 @@ class Bullets(BaseModel):
 class ResumeChange(BaseModel):
     text: str = Field(default="", max_length=2000)  # a request in your own words
     add: list[str] = Field(default=[], max_length=30)  # keywords clicked in the keyword panel
+
+
+class TailorChoices(ResumeChange):
+    skip: list[str] = Field(default=[], max_length=30)  # keywords you have but don't want on this resume
+
+
+class LetterNote(BaseModel):
+    note: str | None = Field(default=None, max_length=2000)  # why this job, in your own words
+
+
+class Reconnect(BaseModel):
+    provider: Literal["codex", "claude", "gemini"]
 
 
 class Revision(BaseModel):
@@ -111,10 +130,18 @@ def public_doc(doc):
 def public_job(job):
     """A job for the dashboard, without the posting text and the form snapshot it never shows (the state is
     polled every second while something runs, so the payload matters)."""
-    job = {k: v for k, v in job.items() if k != "description"}
+    job = {k: v for k, v in job.items() if k not in {"description", "pasted_description", "fit_answers", "fit_checklist"}}
     if job.get("package") and "snapshot" in job["package"]:
         job["package"] = {k: v for k, v in job["package"].items() if k != "snapshot"}
     return job
+
+
+def resume_name(store, job):
+    """What a tailored resume is called when you save it: "First Last - Company-12.pdf"."""
+    identity = profiledoc.identity(store.profile_text())
+    name = " ".join(filter(None, (identity.get("first_name"), identity.get("last_name")))) or "Resume"
+    company = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', " ", job.get("company") or "")
+    return re.sub(r"\s+", " ", f"{name} - {company.strip() or 'Company'}-{job['number']}").strip() + ".pdf"
 
 
 async def optional_json(request):
@@ -142,9 +169,10 @@ def create_app(data_dir=None):
     sync = Sync(store, lambda: secret("sync_passphrase"))
     token = secrets.token_urlsafe(40)
 
-    def sync_later():
+    def sync_later(jid):
+        """Update the sheet in the background. A failure is recorded on the job, never left as an unhandled error."""
         if store.settings()["sheet_sync_enabled"]:
-            asyncio.create_task(sheets.sync())
+            workflow.sync_soon(jid)
 
     @asynccontextmanager
     async def lifespan(app):
@@ -245,6 +273,24 @@ def create_app(data_dir=None):
                 errors.append({"url": url, "error": str(exc)})
         return {"imported": imported, "duplicates": duplicates, "errors": errors}
 
+    @app.post("/api/jobs/paste")
+    async def paste_job(body: PastedJob):
+        """Add a job from its description, for sites whose links cannot be read. The link is optional."""
+        text, title, company = body.text.strip(), body.title.strip(), body.company.strip()
+        if len(text) < 200:
+            raise ValueError("Paste the whole job description.")
+        job, created = store.add_pasted(text, body.url.strip())
+        if job.get("fit_score") is not None and job.get("pasted_description"):
+            return {"id": job["id"], "created": False}  # the same description again
+        head = "\n".join(f"{k}: {v}" for k, v in (("Title", title), ("Company", company)) if v)
+        changes = {"pasted_description": (head + "\n\n" + text).strip(), "error": "",
+                   **({"title": title} if title else {}), **({"company": company} if company else {})}
+        if created:
+            changes.update(undecided=True, mode="advisor")
+        store.update(job["id"], changes, invalidate=False)
+        workflow.start(job["id"], "research")
+        return {"id": job["id"], "created": created}
+
     @app.post("/api/jobs/log")
     async def log_job(body: JobLog):
         """Tracker mode: record an application you submitted yourself, or store a job to apply to later."""
@@ -291,7 +337,7 @@ def create_app(data_dir=None):
         if not job.get("description"):
             workflow.start(job["id"], "research")  # fills title, company and deadline in the background
         else:
-            sync_later()
+            sync_later(job["id"])
         return store.job(job["id"])
 
     @app.patch("/api/jobs/{jid}")
@@ -342,7 +388,7 @@ def create_app(data_dir=None):
             raise ValueError("This job is being worked on or is already recorded as applied.")
         job = store.update(jid, {"status": "saved", "undecided": False, "kept": True, "mode": job.get("mode") or "advisor"}, invalidate=False)
         store.event(jid, "Saved to apply.")
-        sync_later()
+        sync_later(jid)
         return public_job(job)
 
     @app.post("/api/jobs/{jid}/describe")
@@ -352,12 +398,37 @@ def create_app(data_dir=None):
         workflow.start(jid, "research")
         return {"started": True}
 
+    def claim_skills(jid, add):
+        """Picking a keyword your profile doesn't have is you saying you have it, so your profile's Skills get it too."""
+        profile = store.profile_text()
+        new = [a for a in add if not supported(a, profile)]
+        if new:
+            changed, count = profiledoc.append(profile, {"Skills": ["- " + ", ".join(new)]})
+            if count:
+                store.save_profile_text(changed, reason="keywords")
+                store.event(jid, "Added to your profile's skills: " + ", ".join(new) + ".")
+
     @app.post("/api/jobs/{jid}/resume")
-    async def tailor_resume(jid: str):
+    async def tailor_resume(jid: str, body: TailorChoices | None = None):
+        """Tailor the resume. The keywords and wishes picked beforehand go in on the first try."""
         if not store.profile().get("verified"):
             raise ValueError("Verify your profile first; the resume can only use facts from it.")
         if not latex_source(store)["text"]:
             raise ValueError("Paste your resume's LaTeX source on the Profile page first; that is what gets tailored.")
+        if jid in workflow.progress:
+            raise ValueError("Wait for the current run to finish.")
+        if body:
+            job, text = store.job(jid), body.text.strip()
+            add = [a.strip() for a in body.add if a.strip()]
+            skip = [s.strip() for s in body.skip if s.strip() and s not in add]
+            if (set(add) | set(skip)) - set(job.get("keywords") or []):
+                raise ValueError("Pick keywords from this posting.")
+            claim_skills(jid, add)
+            chosen = {flat(k) for k in [*add, *skip]}
+            keep = lambda key: [k for k in job.get(key) or [] if flat(k) not in chosen]  # noqa: E731
+            notes = job.get("resume_notes") or []
+            store.update(jid, {"must_skills": keep("must_skills") + add, "skip_skills": keep("skip_skills") + skip,
+                               "resume_notes": ([*notes, text] if text and text not in notes else notes)[-10:]}, invalidate=False)
         workflow.start(jid, "resume")
         return {"started": True}
 
@@ -388,13 +459,7 @@ def create_app(data_dir=None):
             raise ValueError("Wait for the current run to finish.")
         if set(add) - set(job.get("keywords") or []):
             raise ValueError("Pick keywords from this posting.")
-        profile = store.profile_text()
-        new = [a for a in add if not supported(a, profile)]
-        if new:
-            changed, count = profiledoc.append(profile, {"Skills": ["- " + ", ".join(new)]})
-            if count:
-                store.save_profile_text(changed, reason="keywords")
-                store.event(jid, "Added to your profile's skills: " + ", ".join(new) + ".")
+        claim_skills(jid, add)
         store.update(jid, {"resume_request": {"text": text, "add": add}}, invalidate=False)
         workflow.start(jid, "revise")
         return {"started": True}
@@ -422,7 +487,7 @@ def create_app(data_dir=None):
         job = store.update(jid, {"status": "applied", "mode": job.get("mode") or "manual", "submitted_at": now()[:10],
                                  "confirmation": "Applied myself", "error": "", "undecided": False}, invalidate=False)
         store.event(jid, f"Recorded as applied on {job['submitted_at']}.")
-        sync_later()
+        sync_later(jid)
         return job
 
     @app.post("/api/jobs/{jid}/answer")
@@ -466,10 +531,12 @@ def create_app(data_dir=None):
         return {"started": True}
 
     @app.post("/api/jobs/{jid}/letter")
-    async def letter(jid: str):
+    async def letter(jid: str, body: LetterNote | None = None):
         """Draft or redraft the cover letter alone (the Cover letter tab's button). Needs a verified profile."""
         if not store.profile().get("verified"):
             raise ValueError("Verify your profile first; the letter can only use facts from it.")
+        if body and body.note is not None:
+            store.update(jid, {"letter_note": body.note.strip()}, invalidate=False)
         workflow.start(jid, "letter")
         return {"started": True}
 
@@ -688,7 +755,7 @@ def create_app(data_dir=None):
         allowed = {"provider", "model", "ollama_url", "max_model_calls", "max_output_tokens", "tex_main", "skills_start", "skills_end", "fallback_enabled", "fallback_model", "ollama_context", "ollama_timeout", "effort", "fast_model", "always_letter", "match_enabled", "match_github", "default_mode", "autonomous_daily_cap", "autonomous_delay_minutes",
                    "monitor_minutes", "text_phone", "text_gateway", "text_kinds", "quiet_from", "quiet_to",
                    "sync_enabled", "sync_folder", "sync_minutes", "discover_keywords",
-                   "fit_enabled", "fit_threshold", "reapply_cooldown_days", "followups_enabled", "ui_view", "fast_mode", "backup_ai", "score_with"}
+                   "fit_enabled", "fit_threshold", "reapply_cooldown_days", "followups_enabled", "ui_view", "fast_mode", "backup_ai", "score_with", "core_skills"}
         if set(changes) - allowed:
             raise ValueError("Unknown settings.")
         settings = {**store.settings(), **changes}
@@ -698,6 +765,8 @@ def create_app(data_dir=None):
             raise ValueError("Choose ChatGPT or Claude as the backup, or none.")
         if not isinstance(settings["score_with"], list) or set(settings["score_with"]) - set(TOOLS):
             raise ValueError("Choose ChatGPT, Claude or Gemini for the match score.")
+        if not isinstance(settings["core_skills"], str) or len(settings["core_skills"]) > 200:
+            raise ValueError("List the skills that always stay, separated by commas.")
         if not isinstance(settings["fast_mode"], bool):
             raise ValueError("Fast mode is an on/off switch.")
         if settings["ui_view"] not in {"new", "classic"}:
@@ -759,9 +828,14 @@ def create_app(data_dir=None):
         return {"models": await ollama_models(settings)}
 
     @app.get("/api/ai/status")
-    async def ai_status(provider: Literal["ollama", "anthropic", "codex", "claude", "gemini"]):
-        ready, message = await signed_in(provider)
+    async def ai_status(provider: Literal["ollama", "anthropic", "codex", "claude", "gemini"], test: bool = False):
+        ready, message = await check_ai(store, provider, test)
         return {"ready": ready, "message": message}
+
+    @app.post("/api/ai/reconnect")
+    async def ai_reconnect(body: Reconnect):
+        await asyncio.to_thread(reconnect, store, body.provider)
+        return {"opened": True}
 
     @app.get("/api/models")
     async def models(provider: Literal["ollama", "anthropic", "codex", "claude", "gemini"] | None = None):
@@ -883,7 +957,7 @@ def create_app(data_dir=None):
             store.event(jid, "You dismissed the suggested status change.")
         job = store.update(jid, changes, invalidate=False)
         if body.get("accept"):
-            sync_later()
+            sync_later(jid)
         return job
 
     @app.post("/api/jobs/{jid}/followup/draft")
@@ -905,7 +979,7 @@ def create_app(data_dir=None):
         job = store.update(jid, {"follow_ups": sent, "followup_draft": None, "last_contact_at": at,
                                  "followup_at": followups.cadence({**job, "follow_ups": sent})["next_at"]}, invalidate=False)
         store.event(jid, f"Follow-up {len(sent)} recorded as sent on {at}.")
-        sync_later()
+        sync_later(jid)
         return job
 
     @app.get("/api/tracker/script")
@@ -930,6 +1004,16 @@ def create_app(data_dir=None):
         # Stable interchange contract for the future networking app; no secrets or document bodies.
         return {"schema_version": 1, "exported_at": now(), "applications": [
             {k: j.get(k, "") for k in FIELDS} for j in store.jobs()]}
+
+    @app.get("/api/jobs/{jid}/resume.pdf")
+    async def resume_pdf(jid: str):
+        """The tailored resume under its own name, whether you download it or save it from the PDF viewer."""
+        job = store.job(jid)
+        path = ((job.get("package") or {}).get("resume") or {}).get("path")
+        target = (store.root / path).resolve() if path else None
+        if not target or not target.is_relative_to(store.root) or not target.is_file():
+            raise HTTPException(404)
+        return FileResponse(target, filename=resume_name(store, job), content_disposition_type="inline")
 
     @app.get("/api/file/{path:path}")
     async def file(path: str):

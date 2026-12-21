@@ -70,6 +70,30 @@ def check(text):
     return out
 
 
+# Lines every generated cover letter has. Fine in other text, but in a letter they say nothing about the candidate.
+LETTER_STOCK = re.compile(r"\b(i am (?:writing|applying)|i'm (?:writing|applying)|i am an? [^.]{0,60}(?:student|junior|senior|sophomore|undergraduate|major)\b|"
+                          r"i would (?:welcome|love|be (?:glad|happy|thrilled|excited))|welcome the (?:chance|opportunity)|thank you for (?:your time|considering|your consideration)|"
+                          r"thanks for your time and consideration|time and consideration|(?:line|lines|lined|align|aligns|aligned) (?:up )?(?:\w+ )?with|stood out to me|caught my eye|"
+                          r"hands-on (?:approach|experience)|(?:bring|contribute) (?:that|this|my) [^.]{0,30}(?:approach|experience|skills|mindset)|taught me (?:how|the|that)|"
+                          r"exactly the kind of|the kind of work i enjoy|excited (?:about|to)|passion(?:ate)?|valuable experience|strong foundation|unique (?:opportunity|blend)|"
+                          r"skill ?set|dear (?:sir|madam|hiring manager)|to whom it may concern)", re.I)
+LETTER_MAX = 260  # words
+
+
+def check_letter(text):
+    """`check`, plus what gives away a generated cover letter: stock lines, any dash, too long."""
+    text = str(text or "")
+    found = check(text)
+    for m in LETTER_STOCK.finditer(text.replace("’", "'")):
+        if (item := f'stock cover-letter line "{m.group(0)}"') not in found:
+            found.append(item)
+    if re.search(r"—|\s–\s", text) and "a dash used as punctuation between words" not in found:
+        found.append("a dash used as punctuation between words")
+    if (words := len(text.split())) > LETTER_MAX:
+        found.append(f"too long: {words} words, the limit is {LETTER_MAX}")
+    return found
+
+
 def describe(problems):
     return "; ".join(problems[:6]) + (f" and {len(problems) - 6} more" if len(problems) > 6 else "")
 

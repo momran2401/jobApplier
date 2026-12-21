@@ -8,7 +8,7 @@ function applyTheme(theme: Theme) {
   try {localStorage.setItem('theme', theme);} catch {/* private mode */}
 }
 import {ArrowUpRight, Check, CircleAlert, ClipboardCheck, Link2, LoaderCircle, Mail, Moon, Plus, Radar, RefreshCw, Search, ShieldCheck, Square, Sun, X} from 'lucide-react';
-import {ago, api, date, hasToken, labels, Obj, pad, setToken} from './api';
+import {ago, api, date, hasToken, labels, matches, Obj, pad, setToken} from './api';
 import {Button, Logo} from './ui';
 import {Profile} from './screens/Profile';
 import {Companies} from './screens/Companies';
@@ -79,7 +79,7 @@ export default function Classic() {
   ];
   const progress: [string, Obj][] = Object.entries(state.progress || {});
   const runningNames = progress.map(([key, p]) => {const j = jobs.find(x => x.id === key); return j ? j.company : p.operation === 'ingest' ? 'Profile' : p.operation === 'networking' ? 'Networking' : key;});
-  const filtered = jobs.filter(j => `${j.company} ${j.title}`.toLowerCase().includes(query.toLowerCase()) && (filter === 'all'
+  const filtered = jobs.filter(j => matches(j, query) && (filter === 'all'
     || filter === 'review' && ['ready', 'approved', 'needs_attention'].includes(j.status)
     || filter === 'pending' && j.referral_status === 'pending'
     || filter === 'submitted' && ['submitted', 'applied'].includes(j.status)
@@ -233,7 +233,7 @@ export default function Classic() {
                 const selectable = !tracker && ['ready', 'approved'].includes(j.status) && j.referral_status !== 'pending';
                 return <div className={'row' + (tracker ? ' no-check' : '')} key={j.id} role="button" tabIndex={0} onClick={() => setDetail(j.id)} onKeyDown={e => {if (e.key === 'Enter') setDetail(j.id);}}>
                   {!tracker && <span className="row-check" onClick={e => e.stopPropagation()}>{selectable && <input type="checkbox" aria-label={`Select ${j.title}`} checked={selected.includes(j.id)} onChange={e => setSelected(e.target.checked ? [...selected, j.id] : selected.filter(x => x !== j.id))}/>}</span>}
-                  <span className="serif company"><Logo company={companyOf(j)} name={j.company} size={30}/>{j.company}{j.mode === 'autonomous' && <span className="tag auto" title="Autonomous: submits without review">auto</span>}</span>
+                  <span className="serif company"><Logo company={companyOf(j)} name={j.company} size={30}/><span>{j.company}<span className="job-no">#{j.number}</span></span>{j.mode === 'autonomous' && <span className="tag auto" title="Autonomous: submits without review">auto</span>}</span>
                   <span className="row-main"><span className="title">{j.title || 'Reading posting…'}{j.fit_score != null && <span className={'tag fit-' + j.fit?.decision} title={`Fit ${j.fit_score}/5: ${j.fit_decision}`}>{j.fit_score}</span>}{['closed', 'expired'].includes(j.posting_status) && <span className="tag amber" title={`Posting looked ${j.posting_status} on ${j.posting_checked_at}`}>{j.posting_status}</span>}</span><span className="sub">{j.location || (j.posting_kind === 'expression_of_interest' ? 'Expression of interest' : '')}</span></span>
                   {state.progress?.[j.id] ? <span className="status s-preparing"><i/>{state.progress[j.id].stage}</span> : <span className={'status s-' + j.status}><i/>{labels[j.status] || j.status}</span>}
                   <span className="row-ref">{j.referral_status === 'pending' ? <span className="amber">Referral hold</span> : j.referral_status === 'received' ? <span className="green">Referral</span> : j.action_required ? <span className="amber">Action</span> : '—'}</span>

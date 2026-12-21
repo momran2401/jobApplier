@@ -1,6 +1,6 @@
 import {useState} from 'react';
 import {Activity, ArrowRight, Check, CheckCheck, CircleAlert, Copy, ExternalLink, FileText, Gauge, KeyRound, LayoutList, Lightbulb, ListChecks, Mail, MessageSquareText, Pause, PenLine, Play, Search, Sparkles, Target, Trash2, Users, X} from 'lucide-react';
-import {api, Obj, PanelProps} from '../api';
+import {api, Obj, PanelProps, webLink} from '../api';
 import {Badge, Button, Empty, Logo, Progress, SavedInput} from '../ui';
 
 export function JobDetail({job, state, close, run, busy, goProfile}: PanelProps & {job: Obj, close: () => void, goProfile: () => void}) {
@@ -26,11 +26,11 @@ export function JobDetail({job, state, close, run, busy, goProfile}: PanelProps 
     <section className="drawer" role="dialog" aria-modal="true" aria-label={job.title} onClick={e => e.stopPropagation()}>
       <header className="drawer-head">
         <Logo company={company} name={job.company} size={48}/>
-        <div><h2>{job.title || 'Untitled role'}</h2><p>{job.company}{job.location ? ' · ' + job.location : ''}</p></div>
+        <div><h2>{job.title || 'Untitled role'}</h2><p><span className="job-no">#{job.number}</span> {job.company}{job.location ? ' · ' + job.location : ''}</p></div>
         <button className="icon-btn" onClick={close} aria-label="Close application"><X size={19}/></button>
       </header>
       <div className="drawer-status"><Badge status={job.status}/>{job.referral_status === 'pending' && <Badge status="pending"/>}{['closed', 'expired'].includes(job.posting_status) && <span className="badge s-rejected"><i/>Posting {job.posting_status}</span>}
-        <a className="text-link" href={job.url} target="_blank" rel="noreferrer">View posting <ExternalLink size={12}/></a></div>
+        {webLink(job.url) && <a className="text-link" href={job.url} target="_blank" rel="noreferrer">View posting <ExternalLink size={12}/></a>}</div>
       <nav className="tabbar" aria-label="Sections">{tabs.map(t => {const [label, Icon] = TAB[t]; const n = t === 'activity' ? events.length : t === 'answers' ? (p?.answers?.length || 0) + (p?.unresolved?.length || 0) : 0;
         return <button className={view === t ? 'on' : ''} key={t} onClick={() => setView(t)} aria-current={view === t ? 'page' : undefined}><Icon size={14}/>{label}{n > 0 && <em>{n}</em>}{t === 'letter' && p?.letter && <i className="tab-dot" title="A letter is drafted"/>}</button>;})}</nav>
 
@@ -92,7 +92,7 @@ export function JobDetail({job, state, close, run, busy, goProfile}: PanelProps 
             <p className="small muted">{p.tailoring_summary}{p.resume?.dropped?.length ? ` Trimmed to one page by dropping: ${p.resume.dropped.join('; ')}.` : ''}</p>
             <pre className="tex">{p.resume?.skills_block}</pre>
             <div className="row-actions">{p.resume?.tex_path && <a className="btn" href={'/api/file/' + p.resume.tex_path} download="resume.tex">Download full .tex</a>}
-              <a className="btn" href={'/api/file/' + p.resume.path} target="_blank" rel="noreferrer">Open tailored PDF <ExternalLink size={13}/></a></div>
+              <a className="btn" href={`/api/jobs/${job.id}/resume.pdf`} target="_blank" rel="noreferrer">Open tailored PDF <ExternalLink size={13}/></a></div>
             {p.resume?.warning && <div className="hint warn">{p.resume.warning}</div>}</div>
           <SkillGaps gaps={p.skill_gaps}/>
           {p.suggested_edits?.length > 0 && <EditsPanel job={job} p={p} run={run} busy={busy} locked={locked}/>}
@@ -110,7 +110,7 @@ export function JobDetail({job, state, close, run, busy, goProfile}: PanelProps 
         </>}
 
         {view === 'materials' && (!p ? <Empty title="No materials yet">Prepare this opportunity after saving your verified profile.</Empty> : <>
-          {p.resume ? <div className="sub-panel"><div className="sub-head"><h3>Exact resume PDF</h3><a className="text-link" href={'/api/file/' + p.resume.path} target="_blank" rel="noreferrer">Open PDF <ExternalLink size={12}/></a></div>
+          {p.resume ? <div className="sub-panel"><div className="sub-head"><h3>Exact resume PDF</h3><a className="text-link" href={`/api/jobs/${job.id}/resume.pdf`} target="_blank" rel="noreferrer">Open PDF <ExternalLink size={12}/></a></div>
             {p.resume.warning && <div className="hint warn">{p.resume.warning}</div>}
             <iframe title="Prepared resume preview" className="pdf" src={'/api/file/' + p.resume.path}/>
             <div className="small muted">{p.resume.pages} page(s) · Version {p.resume.sha256.slice(0, 10)}</div></div>
@@ -211,13 +211,16 @@ function MatchPanel({m}: {m: Obj}) {
 
 /** The cover letter: read it, copy it, open the PDF, or draft one on demand. Every draft is fact-checked against the profile. */
 export function LetterPanel({job, p, run, busy, locked, running, verified, copied, copy, intro}: {intro?: string, job: Obj, p?: Obj, run: PanelProps['run'], busy: string, locked: boolean, running: boolean, verified: boolean, copied: string, copy: (k: string, t: string) => void}) {
-  const generate = () => run('letter', () => api(`/jobs/${job.id}/letter`, 'POST'), 'Drafting a cover letter. It appears here in a minute or two.');
+  const [note, setNote] = useState<string>(job.letter_note || '');
+  const generate = () => run('letter', () => api(`/jobs/${job.id}/letter`, 'POST', {note}), 'Drafting a cover letter. It appears here in a minute or two.');
   const disabled = !!busy || locked || running || !verified;
   const why = !verified ? 'Verify your profile first: the letter can only use facts from it.' : running ? 'Drafting now.' : locked ? 'Wait for the current run to finish.' : undefined;
+  const why1 = <label className="field letter-why">Why this one? (optional)<textarea rows={2} maxLength={2000} value={note} disabled={disabled} placeholder="A sentence in your own words makes the letter sound like you. “My cousin uses a prosthetic hand, and I want to work on the signal side.”" onChange={e => setNote(e.target.value)}/></label>;
   if (!p?.letter) return <div className="sub-panel letter-empty">
     <span className="empty-orb"><PenLine size={22}/></span>
     <h3>No cover letter yet</h3>
     <p className="sub-text">{intro || 'One is drafted automatically when a posting asks for it (or always, if you turn that on in Settings). Generate one here any time: three to four short paragraphs from your profile, the posting and the company research, checked so it never claims something your profile does not say.'}</p>
+    {why1}
     <div className="row-actions" style={{margin: 0}}><Button primary disabled={disabled} title={why} onClick={generate}><Sparkles size={15}/>{running ? 'Drafting…' : 'Generate cover letter'}</Button></div>
   </div>;
   return <>
@@ -227,7 +230,7 @@ export function LetterPanel({job, p, run, busy, locked, running, verified, copie
         <Button disabled={disabled} title={why} onClick={generate}><Sparkles size={13}/>{running ? 'Drafting…' : 'Regenerate'}</Button></div></div>
       <p className="sub-text">{p.letter_at ? `Drafted ${new Date(p.letter_at).toLocaleString()}. ` : ''}Read it as your own words before you use it; regenerating replaces this draft.</p>
       <FactCheck c={p.letter_check}/>
-      <div className="letter-sheet">{p.letter}</div></div>
+      <div className="letter-sheet">{p.letter}</div>{why1}</div>
   </>;
 }
 

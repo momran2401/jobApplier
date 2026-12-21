@@ -331,7 +331,7 @@ it has seen.
   new-posting keywords.
 - **Email monitor**: automatic checks, phone number and carrier for texts, quiet hours.
 - **Sync between your Macs**: see above.
-- **Match score**: tick the AIs that score each job. Each one scores it on its own and you see the average; one that is
+- **Match score**: tick the AIs that score each job. Each one judges you against the same checklist, a fixed formula makes the score, and you see the average; one that is
   out of credits or signed out is left out and named. The written details come from your main AI.
 - **AI connection**: provider and model. **Codex** uses your ChatGPT Plus sign-in (run `codex login` once).
   **Claude plan login** uses your Claude subscription through Claude Code (run `claude auth login` once).

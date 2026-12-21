@@ -23,8 +23,9 @@ KEYWORDS_RULE = """keywords: the 8 to 20 hard terms a recruiter would search for
 RESUME_TASK = """Tailor this resume to the job. It must stay on one page. Return JSON:
 """ + KEYWORDS_RULE + """
 categories: array of {name, items} for the TECHNICAL SKILLS section: exactly 4 categories, each with 5 to 8
-  items that fit on one line (under 90 characters with its name). Pick only what matters for this posting, most relevant category and item first (the last items are cut if
-  the page runs over). Use the posting's spelling when the profile supports the same skill. Short names such as
+  items that fit on one line (under 90 characters with its name). Pick what matters for this posting, most relevant category and item first (the last items are cut if
+  the page runs over). `core_skills` always stay. Fill the remaining room with whatever fits this job from `base_skills`, the skills
+  on the candidate's own resume, before any other skill from the profile. Use the posting's spelling when the profile supports the same skill. Short names such as
   "Python" or "PCB design", never sentences. Every one of `required_skills` must appear as an item, spelled exactly
   as given: the candidate has them and the posting asks for them. Never include `left_out`. Only skills the profile
   states. No spoken languages.
@@ -140,6 +141,47 @@ def place(categories, add, remove=()):
             out.append({"name": "Other Skills", "items": [skill]})
         else:
             room["items"].insert(0, skill)
+    return out
+
+
+def on_resume(skill, categories):
+    """The section already says it, in these words or as half of "C/C++"."""
+    have = "\n".join(i for c in categories for i in c["items"])
+    halves = [h for h in skill.split("/") if len(h.strip()) > 1] if "/" in skill else []
+    return stated(skill, have) or any(stated(h, have) for h in halves)
+
+
+def beside(categories, skill, base):
+    """The category holding the most skills that `skill` sits with on your own resume, or None."""
+    family = next(({flat(display(i)) for i in g["items"]} for g in base if flat(skill) in {flat(display(i)) for i in g["items"]}), set())
+    home = max(categories, key=lambda c: sum(flat(i) in family for i in c["items"]), default=None)
+    return home if home and any(flat(i) in family for i in home["items"]) else None
+
+
+def with_core(categories, core, base):
+    """`categories` plus the skills that must always be there and are missing."""
+    out = [{"name": c["name"], "items": list(c["items"])} for c in categories]
+    for skill in map(display, core):
+        if on_resume(skill, out):
+            continue
+        if home := beside(out, skill, base):
+            home["items"].append(skill)
+        else:
+            out = place(out, [skill])
+    return out
+
+
+def fill_lines(categories, base, line, remove=()):
+    """Skills from your own resume added where a category's last line still has room, so they cost no space."""
+    gone = {flat(r) for r in remove}
+    out = [{"name": c["name"], "items": list(c["items"])} for c in categories]
+    width = lambda c: len(c["name"]) + 2 + len(", ".join(c["items"]))  # noqa: E731
+    for skill in (display(i) for g in base for i in g["items"]):
+        if flat(skill) in gone or on_resume(skill, out):
+            continue
+        home = beside(out, skill, base)
+        if home and width(home) % line and width(home) % line + len(skill) + 2 <= line:
+            home["items"].append(skill)
     return out
 
 

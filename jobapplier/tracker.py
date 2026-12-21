@@ -13,7 +13,7 @@ import httpx
 
 from . import followups
 from .security import save_secret, secret
-from .store import canonical_url, now
+from .store import PASTED, canonical_url, now
 
 SCRIPT = Path(__file__).resolve().parent.parent / "tracker" / "Code.gs"
 FIELDS = {
@@ -74,12 +74,17 @@ class Tracker:
         attempts = 4 if method == "GET" else 1
         async with httpx.AsyncClient(timeout=60, follow_redirects=True) as client:
             for attempt in range(attempts):
-                if method == "GET":
-                    r = await client.get(url, params={"token": token})
-                else:
-                    r = await client.post(url, json={**body, "token": token})
-                if "json" in r.headers.get("content-type", ""):
-                    break
+                try:
+                    if method == "GET":
+                        r = await client.get(url, params={"token": token})
+                    else:
+                        r = await client.post(url, json={**body, "token": token})
+                    if "json" in r.headers.get("content-type", ""):
+                        break
+                except httpx.TransportError as exc:  # Wi-Fi dropped, the Mac slept, Google closed the connection
+                    if attempt == attempts - 1:
+                        raise ValueError("The connection to Google Sheets dropped "
+                                         f"({type(exc).__name__}). Your jobs are safe here; the sheet catches up at the next update.") from exc
                 if attempt < attempts - 1:
                     await asyncio.sleep(1.5 * (attempt + 1))
         if "json" not in r.headers.get("content-type", ""):
@@ -167,6 +172,8 @@ class Tracker:
     def values(self, job):
         p = job.get("package") or {}
         v = {k: job.get(k, "") or "" for k in FIELDS}
+        if v["url"].startswith(PASTED):
+            v["url"] = ""  # added from its description alone: there is no link to show
         v.update(status=STATUS.get(job["status"], job["status"]),
                  referral_status=REFERRAL.get(job.get("referral_status"), job.get("referral_status") or ""),
                  signin_method=SIGNIN.get(job.get("signin_method"), job.get("signin_method") or ""),

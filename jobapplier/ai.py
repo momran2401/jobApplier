@@ -2,7 +2,9 @@ import asyncio
 import json
 import os
 import re
+import shlex
 import shutil
+import subprocess
 import sys
 import tempfile
 import tomllib
@@ -76,6 +78,39 @@ TOOLS = {"codex": lambda: codex_path(), "claude": lambda: claude_path(), "gemini
 def claude_env():
     """The environment without Claude or Anthropic variables: an API key there would be billed instead of the plan."""
     return {k: v for k, v in os.environ.items() if not k.upper().startswith(("CLAUDE", "ANTHROPIC"))}
+
+
+ACCOUNT_PROBLEM = re.compile(r"isn't signed in|organization")
+
+
+async def check_ai(store, provider, test=False):
+    """(ready, message). `test` sends one tiny request: a tool can say it is signed in and still be refused."""
+    ready, message = await signed_in(provider)
+    if ready and test and provider != "ollama":
+        try:
+            await Model(store, only=provider).json('Connection test. Return {"ok": true}.', {}, local_ok=False)
+        except RanOut as exc:
+            return True, str(exc)  # connected, just out of allowance for now
+        except ValueError as exc:
+            return False, str(exc)
+    elif ready and (problem := store.get("ai_problems", {}).get(provider)):
+        return False, problem
+    return ready, message
+
+
+def reconnect(store, provider):
+    """Open Terminal on the tool's own sign-in, which continues in your browser. The app never sees the account."""
+    exe = TOOLS[provider]()
+    if not exe:
+        raise ValueError(f"{AI_NAMES[provider]}'s command-line tool isn't installed on this Mac.")
+    if sys.platform != "darwin":
+        raise ValueError("Run the tool's sign-in command in a terminal, then check again.")
+    args = {"codex": ["login"], "claude": ["auth", "login"], "gemini": []}[provider]
+    script = store.root / "reconnect.command"
+    script.write_text("#!/bin/zsh\nclear\necho 'Sign in to " + AI_NAMES[provider] + " with the account you want JobApplier to use.'\n"
+                      + shlex.join([exe, *args]) + "\necho\necho 'Finished? Go back to JobApplier and click Check again.'\n")
+    script.chmod(0o700)
+    subprocess.run(["open", "-a", "Terminal", str(script)], check=True, timeout=15)
 
 
 async def signed_in(provider):
@@ -235,7 +270,9 @@ class Model:
             model = HOSTED[provider] if self.backup else settings["model"]
             try:
                 self.activity(provider=provider, model=model, phase="thinking")
-                return (*await getattr(self, {"anthropic": "claude_api"}.get(provider, provider))(settings, task, data, stable, model), provider, model)
+                answer = await getattr(self, {"anthropic": "claude_api"}.get(provider, provider))(settings, task, data, stable, model)
+                self._account(provider)
+                return (*answer, provider, model)
             except PlanLimit as exc:
                 self._ran_out(settings, provider, "Your " + AI_NAMES[provider] + " limit is used up" + (f" until {exc}." if str(exc) else " for now."),
                               PLAN_PAUSE, local_ok)
@@ -246,6 +283,8 @@ class Model:
             except anthropic.APIConnectionError:
                 raise ValueError("Could not reach the Claude API. Check your connection and try again.") from None
             except ValueError as exc:
+                if ACCOUNT_PROBLEM.search(str(exc)):
+                    self._account(provider, str(exc))
                 if not self.backup:
                     raise
                 raise ValueError(f"{self.limit} The backup couldn't take over: {exc}") from None
@@ -269,6 +308,13 @@ class Model:
         except ValueError as exc:
             raise ValueError(self._local_prefix() + str(exc)) from None
         return content, usage, "ollama", model
+
+    def _account(self, provider, problem=""):
+        """Remember that an AI refused this account, which its own sign-in check does not notice, until it answers again."""
+        known = self.store.get("ai_problems", {})
+        if problem or provider in known:
+            known = {k: v for k, v in known.items() if k != provider}
+            self.store.set("ai_problems", {**known, **({provider: problem[:300]} if problem else {})})
 
     def _ran_out(self, settings, provider, reason, pause, local_ok):
         """`provider` has no allowance left: move this run to the backup AI, then to the local model, or stop."""
@@ -361,6 +407,8 @@ class Model:
             if re.search(r"hit your .{0,30}limit|usage limit|limit reached|out of extra usage|credit balance", text, re.IGNORECASE):
                 reset = re.search(r"resets?(?: at)? ([^\n·|]{2,40})", text)
                 raise PlanLimit(reset.group(1).strip(" .") if reset else "")
+            if re.search(r"organization has disabled|subscription access", text, re.IGNORECASE):
+                raise ValueError("Claude is signed in with an account whose organization blocks this. Reconnect and choose the account that has your Claude plan.")
             if re.search(r"authenticat|log ?in|OAuth|401", text, re.IGNORECASE):
                 raise ValueError("Claude isn't signed in. Run `claude auth login` in Terminal and sign in with your Claude account.")
             raise ValueError("Claude failed: " + (text[:300] or f"exit code {code}"))
