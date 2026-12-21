@@ -21,6 +21,9 @@ def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
+PASTED = "pasted:"  # the address of a job added from its description alone, with no link
+
+
 def canonical_url(url, exact=False):
     """The identity of a job link, used to catch the same posting added twice. Tracking parameters are dropped.
     A fragment that looks like a route (#/job/123, #!/req=55) is kept, because single-page career sites put the
@@ -35,19 +38,20 @@ def canonical_url(url, exact=False):
 
 
 DEFAULT_SETTINGS = {
-    "provider": "anthropic", "model": "claude-sonnet-5-5", "effort": "low", "ollama_url": "http://127.0.0.1:11434",
+    "provider": "anthropic", "model": "claude-opus-5-5", "effort": "low", "ollama_url": "http://127.0.0.1:11434",
     "fallback_enabled": True, "fallback_model": "qwen3.5:9b-q4_K_M", "fast_model": "qwen3.5:4b",
     "ollama_context": 16384, "ollama_timeout": 600,
     "max_model_calls": 35, "max_output_tokens": 4000,
     "sheet_sync_enabled": False, "browser_channel": "chrome",
     "tex_main": "", "skills_start": "", "skills_end": "",
+    "core_skills": "Python, C/C++, MATLAB, Linux, Git",  # never cut from a tailored resume, as long as your profile has them
     "always_letter": False, "default_mode": "assisted", "match_enabled": False, "match_github": True,
     "autonomous_daily_cap": 10, "autonomous_delay_minutes": 5,
     "sync_enabled": False, "sync_folder": "", "sync_minutes": 1,
     "discover_keywords": "intern, internship, co-op, new grad, early career",
     "monitor_minutes": 0, "text_phone": "", "text_gateway": "tmomail.net", "text_kinds": ["interview", "action_required", "offer"],
     "quiet_from": 22, "quiet_to": 8,
-    "ui_view": "new", "fit_enabled": True, "fit_threshold": 3.5, "reapply_cooldown_days": 90, "followups_enabled": True,
+    "ui_view": "new", "fast_mode": False, "backup_ai": "", "score_with": ["codex", "claude", "gemini"], "fit_enabled": True, "fit_threshold": 3.5, "reapply_cooldown_days": 90, "followups_enabled": True,
 }
 
 
@@ -76,6 +80,8 @@ class Store:
             self.save_profile_text(profiledoc.from_legacy(self.get("profile", {})), reason="created")
             if self.get("profile", {}).get("verified"):
                 self.set("profile_meta", {**self.get("profile_meta", {}), "verified": True})
+
+        self.number_jobs()
 
     # ---- master profile document ----
     @property
@@ -335,14 +341,30 @@ class Store:
             raise KeyError("Application not found")
         return json.loads(row[0])
 
+    def add_pasted(self, text, url=""):
+        """A job added from its description. Its link may be missing, or shared by several jobs (a general careers
+        page), so the description is what identifies it. A listed job with that link that was never read is filled in."""
+        mark = hashlib.sha256(re.sub(r"\s+", " ", text).strip().encode()).hexdigest()[:12]
+        if not url:
+            return self._insert_job(PASTED + mark, "Unknown company")
+        url = canonical_url(url)
+        with self.connection() as c:
+            old = c.execute("SELECT data FROM jobs WHERE url=?", (url,)).fetchone()
+        old = json.loads(old[0]) if old else None
+        if old and (old.get("fit_score") is not None or len(old.get("description") or "") >= 400):
+            url += ("&" if "#" in url else "#") + "pasted=" + mark
+        return self._insert_job(url)
+
     def add_job(self, url, exact=False):
-        url = canonical_url(url, exact=exact)
+        return self._insert_job(canonical_url(url, exact=exact))
+
+    def _insert_job(self, url, company=""):
         with self.connection() as c:
             old = c.execute("SELECT data FROM jobs WHERE url=?", (url,)).fetchone()
             if old:
                 return json.loads(old[0]), False
             job = {"id": str(uuid.uuid4()), "url": url, "revision": 1,
-                   "company": urlsplit(url).hostname, "title": "Untitled opportunity",
+                   "company": company or urlsplit(url).hostname, "title": "Untitled opportunity",
                    "status": "new", "referral_status": "not_sought", "referral_url": "",
                    "referral_contact": "", "referral_notes": "", "review_notes": "",
                    "signin_method": "unknown", "account_email": "", "account_created": False,
@@ -354,8 +376,49 @@ class Store:
                    "sync_status": "pending", "sync_error": "", "last_sync_at": None,
                    "error": "", "submitted_at": None, "confirmation": "", "description": "",
                    "mode": "", "action_required": None, "last_email": None, "company_id": None}
+            job.update(number=self._next_number(c), number_claim=[0, now()])
             c.execute("INSERT INTO jobs VALUES (?,?,?,?)", (job["id"], url, 1, json.dumps(job)))
         return job, True
+
+    @staticmethod
+    def _next_number(c):
+        """The next posting number. Numbers only go up: a deleted posting's number is never given to another one."""
+        row = c.execute("SELECT value FROM kv WHERE key='job_seq'").fetchone()
+        top = c.execute("SELECT MAX(json_extract(data, '$.number')) FROM jobs").fetchone()[0]
+        number = max(json.loads(row[0]) if row else 0, top or 0) + 1
+        c.execute("INSERT OR REPLACE INTO kv VALUES ('job_seq',?)", (json.dumps(number),))
+        c.execute("INSERT OR REPLACE INTO kv_times VALUES ('job_seq',?)", (now(),))
+        return number
+
+    def number_jobs(self):
+        """Every posting has a number of its own, oldest first. Two Macs adding jobs while apart can hand out the same
+        one: whichever was numbered first keeps it and the other gets a new one. `number_claim` is [times renumbered,
+        when], which is how both Macs settle on the same answer (see `same_number`)."""
+        with self.connection() as c:
+            jobs = [json.loads(r[0]) for r in c.execute("SELECT data FROM jobs").fetchall()]
+            seen = set()
+            for job in sorted(jobs, key=lambda j: (not j.get("number"), (j.get("number_claim") or [0, ""])[1] if j.get("number") else j.get("created_at") or "", j["id"])):
+                if job.get("number") and job["number"] not in seen:
+                    seen.add(job["number"])
+                    continue
+                times = job["number_claim"][0] + 1 if job.get("number") else 0
+                job.update(number=self._next_number(c), number_claim=[times, now()])
+                seen.add(job["number"])
+                c.execute("UPDATE jobs SET data=? WHERE id=?", (json.dumps(job), job["id"]))
+
+    def keep_number(self, jid, kept):
+        with self.connection() as c:
+            c.execute("UPDATE jobs SET data=json_set(data, '$.number', ?, '$.number_claim', json(?)) WHERE id=?",
+                      (kept["number"], json.dumps(kept["number_claim"]), jid))
+
+    @staticmethod
+    def same_number(mine, theirs):
+        """The {number, number_claim} both Macs keep for one job: renumbered most often, then numbered first."""
+        claims = [j for j in (mine, theirs) if j and j.get("number")]
+        if not claims:
+            return {}
+        best = min(claims, key=lambda j: (-j["number_claim"][0], j["number_claim"][1], j["number"]))
+        return {k: best[k] for k in ("number", "number_claim")}
 
     def update(self, jid, changes, *, invalidate=True, expected_revision=None):
         with self.connection() as c:

@@ -195,10 +195,24 @@ def trim_one(categories):
 SKILL_LINE = 98  # characters of a skills line at this resume's size, with a little slack
 
 
-def trim_line(categories):
+def trim_line(categories, keep=(), base=(), core=()):
     """One step toward one page. Only whole lines free space, so first shorten the categories that wrap, then drop
-    the last (least relevant) category, and only at the end thin out the one that remains."""
+    the last (least relevant) category, and only at the end thin out the one that remains. Skills in `keep`
+    (lowercase) are the ones the posting or you asked for and `base` the ones on your own resume: extras go first,
+    then `base`, then `keep`, and `core` last of all."""
+    rank = lambda i: 3 if i.lower() in core else 2 if i.lower() in keep else 1 if i.lower() in base else 0  # noqa: E731
+    lowest = min((rank(i) for c in categories for i in c["items"]), default=0)
+    kept = lambda i: rank(i) > lowest  # noqa: E731
+    spare = lambda c: [i for i in c["items"] if not kept(i)]  # noqa: E731
     width = lambda c: len(c["name"]) + 2 + len(", ".join(c["items"]))  # noqa: E731
+    if any(kept(i) for c in categories for i in c["items"]) and any(spare(c) for c in categories):
+        wrapping = [c for c in categories if width(c) > SKILL_LINE and spare(c)]
+        if not wrapping and (free := [c for c in categories if len(spare(c)) == len(c["items"])]):
+            return [c for c in categories if c is not free[-1]], f"{free[-1]['name']}: {', '.join(free[-1]['items'])}"
+        c = min(wrapping, key=lambda c: width(c) % SKILL_LINE) if wrapping else next(c for c in reversed(categories) if spare(c))
+        item = spare(c)[-1]
+        c["items"].remove(item)
+        return [c for c in categories if c["items"]], f"{c['name']}: {item}"
     wrapping = [c for c in categories if width(c) > SKILL_LINE and len(c["items"]) > 1]
     if wrapping:
         # the one with the least text on its last line frees a line soonest
@@ -324,11 +338,26 @@ def main_tex(source, settings):
     return configured
 
 
-async def build_resume(store, jid, skills=None, *, categories=None, edits=None, max_pages=1):
+def base_skills(source, settings):
+    """The skills on your own resume, as its skills section groups them: [{name, items}], spoken languages left out."""
+    start, end = skills_markers(source, settings) if source else (None, None)
+    if not start:
+        return []
+    out = []
+    for m in re.finditer(r"\\textbf\{([^{}]*)\}([\s\S]*?)(?=\\textbf\{|$)", block_between(source, start, end)):
+        name = tex_text(m.group(1)).strip(" :")
+        items = [i.strip(" .;:") for i in re.split(r",(?![^()]*\))", tex_text(m.group(2)))]
+        if name and name.lower() not in KEEP_CATEGORIES and any(items):
+            out.append({"name": name, "items": [i for i in items if i]})
+    return out
+
+
+async def build_resume(store, jid, skills=None, *, categories=None, edits=None, max_pages=1, keep=(), base=(), core=(), fill=None):
     """Tailored resume PDF. With `categories`, the skills block is rendered in the resume's style and trimmed, lowest
     priority first, to the largest set that fits `max_pages` (the one-page rule); compiling is quick, so the cut is
     found by bisection instead of a fixed number of tries. If no set fits, your own skills block is used, and then
-    your own bullets too, so a one-page master always gives a one-page result. `edits` are experience edits."""
+    your own bullets too, so a one-page master always gives a one-page result. `edits` are experience edits.
+    `fill` may add to the categories that fit; what it adds stays only if the page count does."""
     docs, settings = store.documents(), store.settings()
     source = next((d for d in docs if d["kind"] == "latex"), None)
     master = next((d for d in docs if d["kind"] == "resume" and d["path"].endswith(".pdf")), None)
@@ -351,9 +380,9 @@ async def build_resume(store, jid, skills=None, *, categories=None, edits=None, 
         if not target.is_relative_to((out / "tailored").resolve()):
             raise ValueError("Invalid main file.")
         old = target.read_text()
-        base = apply_edits(old, edits) if edits else old
+        base_tex = apply_edits(old, edits) if edits else old
         if edits:
-            replace_block(base, start, end, "")  # markers must survive the edits
+            replace_block(base_tex, start, end, "")  # markers must survive the edits
         cats = [dict(c, items=list(c.get("items") or [])) for c in (categories or [])]  # copies: trimming mutates
         original_block = block_between(old, start, end)
         limit = max(max_pages, baseline_pages)
@@ -364,9 +393,9 @@ async def build_resume(store, jid, skills=None, *, categories=None, edits=None, 
 
         if cats:
             states = [(cats, [])]  # every step of the trim, from everything down to a single skill
-            while trimmed := trim_line([dict(c, items=list(c["items"])) for c in states[-1][0]]):
+            while trimmed := trim_line([dict(c, items=list(c["items"])) for c in states[-1][0]], keep, base, core):
                 states.append((trimmed[0], states[-1][1] + [trimmed[1]]))
-            versions = [replace_block(base, start, end, render_skills(c, original_block)) for c, _ in states]
+            versions = [replace_block(base_tex, start, end, render_skills(c, original_block)) for c, _ in states]
             pick, (pdf, pages) = 0, await build(versions[0])
             if pages > limit:
                 low, high, pick = 1, len(states) - 1, None
@@ -378,9 +407,14 @@ async def build_resume(store, jid, skills=None, *, categories=None, edits=None, 
                         low = middle + 1
             if pick is not None:
                 (cats, dropped), new = states[pick], versions[pick]
+                fuller = fill(cats) if fill else cats
+                if fuller != cats:
+                    text = replace_block(base_tex, start, end, render_skills(fuller, original_block))
+                    if (await build(text))[1] <= limit:
+                        cats, new = fuller, text
                 skills_block = render_skills(cats, original_block)
             else:
-                cats, dropped, skills_block, new = [], [], original_block, base
+                cats, dropped, skills_block, new = [], [], original_block, base_tex
                 note = "Your own skills section was kept: no tailored version fit on one page."
             pdf, pages = await build(new)
             if pages > limit and edits:
@@ -388,7 +422,7 @@ async def build_resume(store, jid, skills=None, *, categories=None, edits=None, 
                 note = "Your original wording was kept: the tailored version did not fit on one page."
                 pdf, pages = await build(new)
         else:
-            new = replace_skills(base, start, end, skills or [])
+            new = replace_skills(base_tex, start, end, skills or [])
             pdf, pages = await build(new)
         tex = new
         diff = "".join(difflib.unified_diff(old.splitlines(True), new.splitlines(True), fromfile="Master", tofile="Tailored"))

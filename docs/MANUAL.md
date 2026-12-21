@@ -331,8 +331,12 @@ it has seen.
   new-posting keywords.
 - **Email monitor**: automatic checks, phone number and carrier for texts, quiet hours.
 - **Sync between your Macs**: see above.
+- **Match score**: tick the AIs that score each job. Each one judges you against the same checklist, a fixed formula makes the score, and you see the average; one that is
+  out of credits or signed out is left out and named. The written details come from your main AI.
 - **AI connection**: provider and model. **Codex** uses your ChatGPT Plus sign-in (run `codex login` once).
-  **Claude** uses an API key stored in the Keychain. **Ollama** runs a local model on this Mac. If the paid plan
+  **Claude plan login** uses your Claude subscription through Claude Code (run `claude auth login` once).
+  **Gemini** uses your Google sign-in through the Antigravity CLI (run `agy` once and sign in).
+  **Claude API key** is paid per use and stored in the Keychain. **Ollama** runs a local model on this Mac. If the paid plan
   runs out mid-run, text tasks continue on the local fallback model and form filling pauses.
 - **Advanced**: local fallback model, fast local model for reading postings, context window, LaTeX main file and
   markers.

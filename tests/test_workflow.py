@@ -447,7 +447,7 @@ async def test_advise_produces_package_without_browser(store, monkeypatch):
                     "suggested_edits": [{"original": "nope", "proposed": "x", "reason": "r"}]}
         if task.startswith("Summarize this employer"):
             return {"summary": "Builds robots.", "products": ["Arms"], "hq": "Austin", "size": "", "website": "example-robotics.com", "hiring_notes": []}
-        if task.startswith("Draft a cover letter"):
+        if task.startswith("Write the candidate's cover letter"):
             return {"letter": "Dear team,\n\nI build robots.\n\nThanks."}
         if task.startswith("List the questions"):
             return {"questions": [{"question": "Sponsorship?", "answer": "No", "confidence": "high"}]}
@@ -1209,7 +1209,7 @@ def test_sync_settles_and_carries_documents(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_stop_marks_progress_stopping_and_does_not_wait_for_the_sheet(store):
+async def test_stop_marks_progress_stopping_and_does_not_wait_for_the_sheet(store, monkeypatch):
     """The Stop button must clear the dashboard right away: the entry shows as stopping at once and the
     tracker-sheet sync that normally follows a run happens in the background, not on the stop path."""
     class Sheets:
@@ -1217,6 +1217,8 @@ async def test_stop_marks_progress_stopping_and_does_not_wait_for_the_sheet(stor
         async def sync(self):
             Sheets.calls += 1
             await asyncio.sleep(3600)
+    from jobapplier import workflow as wf_module
+    monkeypatch.setattr(wf_module, "SHEET_DELAY", 0)
     wf = Workflow(store, type("B", (), {"lock": asyncio.Lock()})(), Sheets())
     store.set("settings", {**store.settings(), "sheet_sync_enabled": True})
     job, _ = store.add_job("https://jobs.example.com/slow")
@@ -1232,7 +1234,7 @@ async def test_stop_marks_progress_stopping_and_does_not_wait_for_the_sheet(stor
     await asyncio.wait_for(asyncio.gather(wf.tasks[job["id"]], return_exceptions=True), 1)
     assert job["id"] not in wf.progress
     assert store.job(job["id"])["status"] == "needs_attention" and "Paused" in store.job(job["id"])["error"]
-    await asyncio.sleep(0)
+    await asyncio.sleep(0.05)
     assert Sheets.calls == 1
 
 
@@ -1250,7 +1252,7 @@ async def test_letter_on_its_own_keeps_the_status_and_the_rest_of_the_package(st
         calls.append(task.split("\n")[0][:40])
         if task.startswith("Summarize this employer"):
             return {"summary": "Builds robots.", "products": [], "hq": "", "size": "", "website": "", "hiring_notes": []}
-        if task.startswith("Draft a cover letter"):
+        if task.startswith("Write the candidate's cover letter"):
             return {"letter": "Dear team,\n\nI build robots.\n\nThanks."}
         return {}
     monkeypatch.setattr(ai.Model, "json", fake_json)
@@ -1266,5 +1268,5 @@ async def test_letter_on_its_own_keeps_the_status_and_the_rest_of_the_package(st
     p = j["package"]
     assert p["letter"].startswith("Dear team") and p["letter_pdf"]["path"].endswith("letter.pdf") and p["letter_at"]
     assert p["letter_check"]["blocking"] == [] and p["answers"][0]["answer"] == "a" and p["resume"]["sha256"] == "keep"
-    assert [c for c in calls if c.startswith("Draft a cover letter")] and not [c for c in calls if c.startswith("Tailor")]
+    assert [c for c in calls if c.startswith("Write the candidate")] and not [c for c in calls if c.startswith("Tailor")]
     assert any("Cover letter drafted" in e["message"] for e in store.events())

@@ -12,7 +12,7 @@ forms in its own Chrome window, and submits only after you approve. It tracks ev
 Sheet, watches your inbox for employer replies, and builds a networking list with evidence-backed first-message drafts you send yourself.
 
 Everything stays local: your data in `data/`, passwords and the sheet link in your Mac's Keychain. The AI runs
-through your ChatGPT Plus login (Codex), a Claude API key, or a local model with Ollama.
+through your ChatGPT Plus login (Codex), your Claude plan login (Claude Code), your Google login (Gemini, through the Antigravity CLI), a Claude API key, or a local model with Ollama.
 
 ## Install
 
@@ -46,7 +46,23 @@ Opens http://127.0.0.1:8765. `jobapplier stop` stops it. Keep the server private
 The app opens in the **new view**: paste one link or a list, and each job gets a 1 to 5 match score and an ATS
 keyword percentage. Open a job and choose **Apply** or **Don't apply**. Apply saves it and offers **Tailor my resume**
 (always one page when your master is, with every reworded bullet shown and reversible) and **Generate cover letter**. You apply on the
-company's site and click **Mark as applied**. If a site blocks reading, paste the description instead.
+company's site and click **Mark as applied**. If a site blocks reading, choose **Description** and
+paste the text instead; the link is optional. A job whose page was misread also has a box for pasting the real description.
+
+Every posting has its own number (#12), which never changes or gets reused when you delete one. Search for it to jump to the job. The tailored
+resume saves as `First Last - Company-12.pdf`.
+
+Before the first tailoring you see the posting's keywords: the ones in your profile are already picked, and you can click any others you have, so
+one run is enough. The skills listed under Settings → Resume (Python, C/C++, MATLAB, Linux, Git) are never cut, and what is left of a line goes to
+other skills from your own resume.
+
+**The match score** is computed, not guessed. The posting becomes one checklist, every AI you ticked judges you against that same list, and a fixed
+formula turns the verdicts into the score. Scoring again gives the same number unless your profile or the posting changed, or an AI that had not
+answered now does. If an AI refuses your account, **Reconnect** in Settings opens its sign-in.
+
+Posting keywords that your profile has always go on the tailored resume, if they fit on one page. Under **Posting keywords**,
+click any that are missing to add them; one your profile doesn't have is saved there too, since you are saying you have it.
+Use the **Change something** box for anything else, in your own words.
 
 The **classic view** keeps everything else: form filling, autonomous mode, tracker, companies, networking and all
 settings. Switch under **Settings > View**; both use the same data.
