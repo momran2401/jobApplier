@@ -527,8 +527,13 @@ def package_hash(job):
     return digest({"url": job["url"], "package": job["package"], "referral_url": job["referral_url"]})
 
 
+# Where an application you already sent stands. `applied` is still waiting for an answer.
+OUTCOMES = {"interview", "offer", "rejected", "withdrawn"}
+SENT = {"submitted", "applied"} | OUTCOMES
+
+
 def submission_block(job):
-    if job["status"] in {"submitted", "applied"}:
+    if job["status"] in SENT:
         return "This application is already submitted."
     if job["referral_status"] == "pending":
         return "Pending referral: release the hold before submitting."

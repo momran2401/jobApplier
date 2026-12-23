@@ -1,7 +1,7 @@
 import {useState} from 'react';
 import {ArrowUp, Check, CircleAlert, Download, ExternalLink, FileText, Plus, RefreshCw, Sparkles, Trash2, X} from 'lucide-react';
-import {api, date, Obj, PanelProps, webLink} from '../api';
-import {Button, Logo, Progress} from '../ui';
+import {api, date, Obj, PanelProps, SENT, webLink} from '../api';
+import {Button, Logo, OutcomeSelect, Progress} from '../ui';
 import {FitPanel, LetterPanel} from './JobDetail';
 import {Reconnect} from './SimpleSettings';
 
@@ -70,7 +70,7 @@ export function SimpleJob({job, stage, state, run, busy, error, close, remove, k
           <Button disabled={working} onClick={remove}><Trash2 size={14}/>Delete</Button>
           <div className="row-actions">{webLink(job.application_url || job.url) && <a className="btn" href={job.application_url || job.url} target="_blank" rel="noreferrer">Open posting <ExternalLink size={13}/></a>}
             <Button primary disabled={working || !!busy} onClick={() => run('applied', () => api(`/jobs/${job.id}/applied`, 'POST'), 'Marked as applied.')}><Check size={15}/>Mark as applied</Button></div></>
-        : <><span className="small muted">Applied {date(job.submitted_at || job.created_at)}</span>{webLink(job.portal_url || job.url) && <a className="btn" href={job.portal_url || job.url} target="_blank" rel="noreferrer">Open posting <ExternalLink size={13}/></a>}</>}
+        : <><div className="row-actions">{SENT.includes(job.status) && <OutcomeSelect job={job} run={run} busy={busy}/>}<span className="small muted">Applied {date(job.submitted_at || job.created_at)}</span></div>{webLink(job.portal_url || job.url) && <a className="btn" href={job.portal_url || job.url} target="_blank" rel="noreferrer">Open posting <ExternalLink size={13}/></a>}</>}
       </footer>
     </section>
   </div>;

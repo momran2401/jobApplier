@@ -1,6 +1,6 @@
 import {useState} from 'react';
 import {Activity, ArrowRight, Check, CheckCheck, CircleAlert, Copy, ExternalLink, FileText, Gauge, KeyRound, LayoutList, Lightbulb, ListChecks, Mail, MessageSquareText, Pause, PenLine, Play, Search, Sparkles, Target, Trash2, Users, X} from 'lucide-react';
-import {api, Obj, PanelProps, webLink} from '../api';
+import {api, Obj, PanelProps, SENT, webLink} from '../api';
 import {Badge, Button, Empty, Logo, Progress, SavedInput} from '../ui';
 
 export function JobDetail({job, state, close, run, busy, goProfile}: PanelProps & {job: Obj, close: () => void, goProfile: () => void}) {
@@ -151,7 +151,7 @@ export function JobDetail({job, state, close, run, busy, goProfile}: PanelProps 
           onClick={() => {if (confirm(`Delete ${job.company || 'this job'} · ${job.title || job.url}? This can't be undone. Its row in the tracker sheet stays.`)) run('delete', async () => {await api(`/jobs/${job.id}`, 'DELETE'); close();}, 'Job deleted.');}}><Trash2 size={13}/>Delete</button>}
         {' '}{job.sync_status === 'synced' ? 'Synced to your tracker' : job.sync_status === 'error' ? 'Tracker sync needs attention' : 'Saved locally'}</span>
         <div className="row-actions">{locked ? <Button onClick={() => run('pause', () => api(`/jobs/${job.id}/pause`, 'POST'))} disabled={job.status === 'submitting'}><Pause size={14}/>Pause</Button>
-          : !['submitted', 'uncertain', 'applied'].includes(job.status) && <>
+          : !['uncertain', ...SENT].includes(job.status) && <>
             {job.status === 'saved' && <Button primary disabled={!!busy} onClick={() => run('applied', () => api(`/jobs/${job.id}/applied`, 'POST'), 'Marked as applied.')}><Check size={15}/>Mark as applied</Button>}
             <Button disabled={!!busy} onClick={() => run('research', () => api(`/jobs/${job.id}/research`, 'POST'))}><Search size={14}/>Read job</Button>
             <Button disabled={!!busy || !state.profile.verified} title={state.profile.verified ? 'Tailored skills, cover letter and answers — you apply yourself' : 'Verify your profile first'} onClick={() => run('advise', () => api(`/jobs/${job.id}/advise`, 'POST'))}><Lightbulb size={14}/>{p?.advice_at ? 'Refresh advice' : 'Get advice'}</Button>

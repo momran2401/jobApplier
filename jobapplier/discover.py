@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from .store import ats_slug, now
+from .store import SENT, ats_slug, now
 
 REPOST_WINDOW_DAYS = 90
 TITLE_NOISE = {"the", "a", "an", "of", "and", "or", "for", "in", "at", "to", "with", "-", "|", "/"}
@@ -61,7 +61,7 @@ def cooling_down(company, jobs, cooldown_days, today=None):
         return None
     today = today or date.today()
     recent = [j for j in jobs if j.get("company_id") == company["id"] and j.get("submitted_at")
-              and j.get("status") in {"submitted", "applied", "rejected", "offer"}
+              and j.get("status") in SENT
               and (today - date.fromisoformat(j["submitted_at"][:10])).days < int(cooldown_days)]
     return max(recent, key=lambda j: j["submitted_at"]) if recent else None
 

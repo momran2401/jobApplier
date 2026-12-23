@@ -49,6 +49,9 @@ keyword percentage. Open a job and choose **Apply** or **Don't apply**. Apply sa
 company's site and click **Mark as applied**. If a site blocks reading, choose **Description** and
 paste the text instead; the link is optional. A job whose page was misread also has a box for pasting the real description.
 
+Under **Applied**, each job has a status you can change: Waiting, Interview, Offer, Rejected or Withdrawn. The buttons above the list filter by it,
+and the tracker sheet gets the same status.
+
 Every posting has its own number (#12), which never changes or gets reused when you delete one. Search for it to jump to the job. The tailored
 resume saves as `First Last - Company-12.pdf`.
 

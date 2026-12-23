@@ -30,7 +30,7 @@ from .knockout import scan as knockout_scan
 from .logos import ensure_logo
 from .match import match_report, pdf_text, skill_gaps
 from .security import company_credential, public_url
-from .store import digest, now, package_hash, submission_block
+from .store import SENT, digest, now, package_hash, submission_block
 
 
 def job_posting(soup):
@@ -344,7 +344,7 @@ class Workflow:
             raise ValueError("This application is already being processed.")
         job = self.store.job(jid)
         status = job["status"]
-        if status in {"submitted", "submitting", "uncertain"} or (status == "applied" and operation not in {"research", "letter"}):
+        if status in {"submitted", "submitting", "uncertain"} or (status in SENT and operation not in {"research", "letter"}):
             raise ValueError("Check the recorded submission outcome before preparing this application again.")
         company = self.store.company_for(job, create=False)
         if operation != "research" and company and company.get("do_not_apply"):
@@ -375,7 +375,7 @@ class Workflow:
         self.progress[jid]["prior"] = prior  # where the dashboard keeps listing the job meanwhile
         stopped = False
         try:
-            self.store.update(jid, {"status": "preparing", "error": ""}, invalidate=prior != "applied")
+            self.store.update(jid, {"status": "preparing", "error": ""}, invalidate=prior not in SENT)
             if operation == "score":
                 job = self.store.job(jid)
                 self.detail(jid, "Comparing your profile with the posting")
@@ -383,14 +383,14 @@ class Workflow:
                 if report.get("score") is None and job.get("fit_score") is not None:
                     raise ValueError("No AI could score this just now, so the old score was kept. " + report.get("error", ""))
                 self.evaluate_fit(jid, self.store.link_job_company(jid), report)
-                self.store.update(jid, {"status": prior if prior in {"applied", "advised", "saved"} else "needs_attention"}, invalidate=False)
+                self.store.update(jid, {"status": prior if prior in SENT | {"advised", "saved"} else "needs_attention"}, invalidate=False)
             elif operation == "research":
                 if self.readers.locked():
                     self.detail(jid, "Waiting for the other links to finish")
                 async with self.readers:
                     await self.research(jid)
                 # Reading a posting never changes the outcome of something already applied to.
-                self.store.update(jid, {"status": prior if prior in {"applied", "advised", "saved"} else "needs_attention"}, invalidate=prior != "applied")
+                self.store.update(jid, {"status": prior if prior in SENT | {"advised", "saved"} else "needs_attention"}, invalidate=prior not in SENT)
             elif operation == "advise":
                 await self.advise(jid)
             elif operation in {"resume", "rebuild", "revise"}:
@@ -407,14 +407,14 @@ class Workflow:
                     await self.prepare(jid)
         except asyncio.CancelledError:
             stopped = True
-            self.store.update(jid, {"status": prior if prior in {"applied", "saved"} else "needs_attention", "error": "Paused. Resume when ready."})
+            self.store.update(jid, {"status": prior if prior in SENT | {"saved"} else "needs_attention", "error": "Paused. Resume when ready."})
         except Exception as exc:
             message = str(exc)[:1500]
             current = self.store.job(jid)["status"]
             if current in {"submitted", "uncertain", "submitting"}:
                 self.store.event(jid, message)
             else:
-                self.store.update(jid, {"status": prior if prior in {"applied", "saved"} else "needs_attention", "error": message})
+                self.store.update(jid, {"status": prior if prior in SENT | {"saved"} else "needs_attention", "error": message})
                 self.store.event(jid, message)
         finally:
             if self.store.settings()["sheet_sync_enabled"]:

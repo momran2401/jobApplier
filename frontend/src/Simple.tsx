@@ -1,13 +1,14 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
 import {ArrowUpRight, Check, CircleAlert, Link2, LoaderCircle, Moon, Search, Square, Sun, X} from 'lucide-react';
-import {ago, api, date, hasToken, matches, Obj, webLink} from './api';
-import {Button, Logo} from './ui';
+import {ago, api, date, hasToken, labels, matches, Obj, SENT, webLink} from './api';
+import {Button, Logo, OutcomeSelect} from './ui';
 import {Profile} from './screens/Profile';
 import {SimpleJob, tone} from './screens/SimpleJob';
 import {SimpleSettings} from './screens/SimpleSettings';
 
 const NAV = [['jobs', 'Jobs'], ['profile', 'Profile'], ['settings', 'Settings']] as const;
 const TABS = [['decide', 'To decide'], ['saved', 'Saved'], ['applied', 'Applied']] as const;
+const OUTCOME_TABS = ['all', 'waiting', 'interview', 'offer', 'rejected', 'withdrawn'];
 const EMPTY: Obj = {decide: 'Nothing to decide. Paste a job link above to score it.', saved: 'No saved jobs yet. Open a scored job and choose Apply.', applied: 'Nothing applied to yet.'};
 type How = 'one' | 'many' | 'text';
 const HOW: [How, string][] = [['one', 'One link'], ['many', 'Several'], ['text', 'Description']];
@@ -23,7 +24,7 @@ const BATCH = 100;  // links per request, the server's limit
 /** Which list a job belongs to. Works for jobs added in the classic view too. */
 export function stageOf(j: Obj, progress?: Obj): 'decide' | 'saved' | 'applied' {
   const status = j.status === 'preparing' ? progress?.prior || j.status : j.status;
-  if (['applied', 'submitted', 'submitting', 'uncertain', 'rejected', 'offer'].includes(status)) return 'applied';
+  if ([...SENT, 'submitting', 'uncertain'].includes(status)) return 'applied';
   if (j.undecided) return 'decide';
   return j.kept || j.package || ['saved', 'advised', 'ready', 'approved'].includes(status) ? 'saved' : 'decide';
 }
@@ -31,7 +32,7 @@ export function stageOf(j: Obj, progress?: Obj): 'decide' | 'saved' | 'applied' 
 export default function Simple() {
   const lastState = useRef('');
   const [state, setState] = useState<Obj | null>(null), [screen, setScreen] = useState('jobs'), [tab, setTab] = useState<string>('decide');
-  const [theme, setTheme] = useState(readTheme), [links, setLinks] = useState(''), [how, setHowState] = useState<How>(() => {try {return HOW.find(([v]) => v === localStorage.getItem('paste'))?.[0] || 'one';} catch {return 'one';}}), [post, setPost] = useState({text: '', url: '', company: '', title: ''}), [query, setQuery] = useState('');
+  const [theme, setTheme] = useState(readTheme), [links, setLinks] = useState(''), [how, setHowState] = useState<How>(() => {try {return HOW.find(([v]) => v === localStorage.getItem('paste'))?.[0] || 'one';} catch {return 'one';}}), [post, setPost] = useState({text: '', url: '', company: '', title: ''}), [query, setQuery] = useState(''), [outcome, setOutcome] = useState('all');
   const [detail, setDetail] = useState<string | null>(null), [busy, setBusy] = useState(''), [notice, setNotice] = useState(''), [error, setError] = useState('');
   const [removing, setRemoving] = useState<{id: string, name: string}[]>([]);
   const timers = useRef<Record<string, number>>({});
@@ -106,7 +107,10 @@ export default function Simple() {
   const groups: Record<string, Obj[]> = {decide: [], saved: [], applied: []};
   jobs.forEach(j => groups[stageOf(j, state.progress?.[j.id])].push(j));
   const q = query.trim().toLowerCase();
-  const shown = q ? jobs.filter(j => matches(j, q)) : groups[tab];
+  const inOutcome = (j: Obj, o: string) => o === 'all' || (o === 'waiting' ? !['interview', 'offer', 'rejected', 'withdrawn'].includes(j.status) : j.status === o);
+  const count = (o: string) => groups.applied.filter(j => inOutcome(j, o)).length;
+  const only = outcome === 'all' || count(outcome) ? outcome : 'all';  // the last one moved out: show everything again
+  const shown = q ? jobs.filter(j => matches(j, q)) : tab === 'applied' ? groups.applied.filter(j => inOutcome(j, only)) : groups[tab];
   const active = jobs.find(j => j.id === detail);
   const companyOf = (j: Obj) => (state.companies || []).find((c: Obj) => c.id === j.company_id);
 
@@ -162,6 +166,8 @@ export default function Simple() {
             <div className="filters" role="tablist">{TABS.map(([id, title]) => <button key={id} role="tab" aria-selected={!q && tab === id} className={!q && tab === id ? 'on' : ''} onClick={() => {setTab(id); setQuery('');}}>{title} <em>{groups[id].length}</em></button>)}</div>
             <label className="search"><Search size={14}/><input placeholder="Search name or #number" aria-label="Search all jobs" value={query} onChange={e => setQuery(e.target.value)}/></label>
           </div>
+          {!q && tab === 'applied' && groups.applied.length > 0 && <div className="outcomes" role="group" aria-label="Filter by status">{OUTCOME_TABS.filter(o => o === 'all' || o === 'waiting' || count(o)).map(o =>
+            <button type="button" key={o} className={'link-chip' + (only === o ? ' on' : '')} aria-pressed={only === o} onClick={() => setOutcome(o)}>{({all: 'All', waiting: 'Waiting'} as Obj)[o] || labels[o]} {count(o)}</button>)}</div>}
           {shown.length === 0 ? <p className="col-empty">{q ? 'No matches.' : EMPTY[tab]}</p> : <div className="rows">{shown.map(j => {
             const p = state.progress?.[j.id], stage = stageOf(j, p), keywords = j.package?.ats?.percent ?? j.ats?.percent;
             return <div className="row" key={j.id} role="button" tabIndex={0} onClick={() => setDetail(j.id)} onKeyDown={e => {if (e.key === 'Enter' && e.target === e.currentTarget) setDetail(j.id);}}>
@@ -171,7 +177,8 @@ export default function Simple() {
               <span className="row-main"><span className="title">{j.title && j.title !== 'Untitled opportunity' ? j.title : p ? 'Reading the posting' : !webLink(j.url) ? 'Pasted description' : j.url.replace(/^https?:\/\/(www\.)?/, '')}</span>
                 <span className="sub">{p ? p.detail || p.stage : j.error && !j.fit ? <span className="amber">Couldn’t read this posting. Open to fix.</span> : j.fit?.summary || j.summary || ''}</span></span>
               <span className="row-ats">{keywords != null && <><b>{keywords}%</b> ATS</>}</span>
-              <span className="row-end" onClick={e => e.stopPropagation()}>{stage === 'applied' ? <span className={'status s-' + (j.action_required ? 'needs_attention' : j.status)}><i/>{j.action_required ? 'Reply needed' : ({rejected: 'Rejected', offer: 'Offer', uncertain: 'Check outcome'} as Obj)[j.status] || `Applied ${date(j.submitted_at || j.created_at)}`}</span>
+              <span className="row-end" onClick={e => e.stopPropagation()}>{stage === 'applied' ? SENT.includes(j.status) ? <><OutcomeSelect job={j} run={run} busy={busy}/><span className={'applied-on' + (j.action_required ? ' amber' : '')}>{j.action_required ? 'Reply needed' : `Applied ${date(j.submitted_at || j.created_at)}`}</span></>
+                  : <span className={'status s-' + j.status}><i/>{labels[j.status] || j.status}</span>
                 : j.fit_score == null && !p ? <button className="pill" disabled={!!busy} onClick={() => run('score', () => api(`/jobs/${j.id}/research`, 'POST'))}>Score</button>
                 : j.package?.resume || j.package?.letter ? <span className="small muted">{[j.package.resume && 'Resume', j.package.letter && 'letter'].filter(Boolean).join(' + ')}</span>
                 : <span className="small muted">{ago(j.created_at)}</span>}</span>

@@ -515,3 +515,60 @@ def test_the_tailored_pdf_is_named_after_you_the_company_and_the_number(tmp_path
         s.update(jid, {"company": "Texas Instruments / TI", "package": {"resume": {"path": "artifacts/resume.pdf"}}})
         header = client.get(f"/api/jobs/{jid}/resume.pdf").headers["content-disposition"]
         assert header.startswith("inline") and "Mustafa%20Omran%20-%20Texas%20Instruments%20TI-1.pdf" in header.replace('"', "").replace(" ", "%20")
+
+
+async def test_outcome_of_an_application_is_recorded_and_reaches_the_sheet(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from jobapplier import followups
+    from jobapplier.app import create_app
+    from jobapplier.tracker import FIELDS, Tracker
+
+    async def no_logo(*a, **k):
+        return None
+    monkeypatch.setattr("jobapplier.logos.ensure_logo", no_logo)
+    app = create_app(tmp_path)
+    with TestClient(app) as client:
+        st = app.state.store
+        h = {"X-Workspace-Token": client.get("/api/bootstrap").json()["token"]}
+        job, _ = st.add_job("https://jobs.example.com/outcome")
+        send = lambda status: client.post(f"/api/jobs/{job['id']}/outcome", json={"status": status}, headers=h)  # noqa: E731
+        assert send("rejected").status_code == 400  # not applied to yet
+        st.update(job["id"], {"status": "applied", "submitted_at": "2026-10-01", "action_required": {"kind": "interview", "message": "x"}}, invalidate=False)
+        assert send("nonsense").status_code == 422
+        assert send("interview").json()["status"] == "interview" and st.job(job["id"])["action_required"]
+        assert followups.cadence(st.job(job["id"]))["urgency"] == "none"
+        assert client.post(f"/api/jobs/{job['id']}/applied", headers=h).status_code == 400  # already sent
+        done = send("rejected").json()
+        assert done["status"] == "rejected" and done["action_required"] is None and done["submitted_at"] == "2026-10-01"
+
+        # the sheet still says Applied: it gets the outcome, and never turns it back
+        st.set("settings", {**st.settings(), "sheet_sync_enabled": True})
+        t = Tracker(st)
+        monkeypatch.setattr(t, "connected", lambda: True)
+        written = []
+
+        async def request(method, body=None, link=None):
+            written.append(body)
+            return {}
+        t.request = request
+        t.rows = AsyncMock(return_value=[{"_row": 2, FIELDS["id"]: job["id"], FIELDS["status"]: "Applied"}])
+        await t.sync()
+        assert st.job(job["id"])["status"] == "rejected" and written[0]["updates"][0]["values"]["Status"] == "Rejected"
+        st.set("settings", {**st.settings(), "sheet_sync_enabled": False})
+        assert send("applied").json()["status"] == "applied"  # a misclick can be undone
+        t.rows = AsyncMock(return_value=[{"_row": 2, FIELDS["id"]: job["id"], FIELDS["status"]: "Rejected"}])
+        st.set("settings", {**st.settings(), "sheet_sync_enabled": True})
+        await t.sync()
+        assert written[-1]["updates"][0]["values"]["Status"] == "Applied"
+
+
+async def test_reading_a_posting_again_keeps_the_outcome(store, monkeypatch):
+    async def read(self, jid, model=None, text=None):
+        return None
+    monkeypatch.setattr(Workflow, "research", read)
+    job, _ = store.add_job("https://jobs.example.com/kept")
+    for status in ("interview", "rejected", "withdrawn"):
+        store.update(job["id"], {"status": status}, invalidate=False)
+        await Workflow(store, None, None).run(job["id"], "research")
+        assert store.job(job["id"])["status"] == status

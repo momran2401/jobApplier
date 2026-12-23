@@ -35,7 +35,7 @@ from .documents import MAX_FILE, latex_source, save_latex_source, save_upload
 from .monitor import Monitor
 from .networking import Networking
 from .security import save_secret, secret
-from .store import Store, normalize_company, now
+from .store import SENT, Store, normalize_company, now
 from .sync import Sync
 from .tailoring import flat, supported
 from .tracker import FIELDS, SCRIPT, Tracker
@@ -81,6 +81,10 @@ class Reconnect(BaseModel):
 
 class Revision(BaseModel):
     revision: int
+
+
+class Outcome(BaseModel):
+    status: Literal["applied", "interview", "offer", "rejected", "withdrawn"]
 
 
 class Batch(BaseModel):
@@ -384,7 +388,7 @@ def create_app(data_dir=None):
     async def keep(jid: str):
         """"Apply" in the simple view: the job moves to your saved list, where its resume and letter are made."""
         job = store.job(jid)
-        if job["status"] in {"submitting", "submitted", "uncertain", "applied", "rejected", "offer", "preparing"}:
+        if job["status"] in SENT | {"submitting", "uncertain", "preparing"}:
             raise ValueError("This job is being worked on or is already recorded as applied.")
         job = store.update(jid, {"status": "saved", "undecided": False, "kept": True, "mode": job.get("mode") or "advisor"}, invalidate=False)
         store.event(jid, "Saved to apply.")
@@ -482,13 +486,29 @@ def create_app(data_dir=None):
     async def mark_applied(jid: str):
         """A stored (to apply) job you've now applied to yourself; keeps its notes and sign-in details."""
         job = store.job(jid)
-        if job["status"] in {"submitted", "applied", "submitting"}:
+        if job["status"] in SENT | {"submitting"}:
             raise ValueError("This job is already recorded as applied.")
         job = store.update(jid, {"status": "applied", "mode": job.get("mode") or "manual", "submitted_at": now()[:10],
                                  "confirmation": "Applied myself", "error": "", "undecided": False}, invalidate=False)
         store.event(jid, f"Recorded as applied on {job['submitted_at']}.")
         sync_later(jid)
         return job
+
+    @app.post("/api/jobs/{jid}/outcome")
+    async def set_outcome(jid: str, body: Outcome):
+        """What came of an application you sent: interview, offer, rejected, withdrawn, or back to waiting (applied)."""
+        job = store.job(jid)
+        if job["status"] not in SENT:
+            raise ValueError("Mark this job as applied first.")
+        if job["status"] == body.status:
+            return public_job(job)
+        changes = {"status": body.status, "outcome_at": now(), "status_suggestion": None}
+        if body.status in {"rejected", "withdrawn"}:
+            changes["action_required"] = None  # nothing left to reply to
+        job = store.update(jid, changes, invalidate=False)
+        store.event(jid, "Back to waiting for an answer." if body.status == "applied" else f"You recorded: {body.status}.")
+        sync_later(jid)
+        return public_job(job)
 
     @app.post("/api/jobs/{jid}/answer")
     async def answer_job_question(jid: str, request: Request):
@@ -515,7 +535,7 @@ def create_app(data_dir=None):
         """Accept experience wording suggestions; they are applied to the tailored copy on the next preparation."""
         body = await request.json()
         job = store.job(jid)
-        if job["status"] in {"preparing", "submitting", "submitted", "applied"}:
+        if job["status"] in SENT | {"preparing", "submitting"}:
             raise ValueError("Pause preparation before changing accepted edits.")
         p = dict(job.get("package") or {})
         chosen = [int(i) for i in body.get("accepted", []) if isinstance(i, int)]
