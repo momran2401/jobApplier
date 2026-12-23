@@ -123,6 +123,8 @@ add_skills: skills to add to TECHNICAL SKILLS, short names, in the posting's spe
 remove_skills: skills to take off, exactly as written in `categories`.
 categories: the complete new section as an array of {name, items}, at most 4, only if the candidate wants skills
   moved, renamed or reordered; otherwise [].
+projects: only if the candidate wants different projects or project bullets: the complete new list as {id, bullets},
+  chosen from `project_bank`, in order, where `bullets` are the numbers of the bullets to show; otherwise [].
 bullets: array of {id, proposed, reason} for bullets to reword, only if the request needs it. Each bullet shows your
   source `text` and the `current` wording. Rules: same facts and numbers as `text`, nothing invented, at most
   `max_characters`, every <<n:label>> marker kept once. To go back to the original, return `text` unchanged.

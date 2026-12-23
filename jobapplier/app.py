@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import followups, logos
+from . import followups, logos, projects
 from . import profile as profiledoc
 from .ai import (
     HOSTED,
@@ -445,6 +445,21 @@ def create_app(data_dir=None):
         if jid in workflow.progress:
             raise ValueError("Wait for the current run to finish.")
         package["bullets"] = [{**b, "on": b["id"] in body.on} for b in package["bullets"]]
+        store.update(jid, {"package": package})
+        workflow.start(jid, "rebuild")
+        return {"started": True}
+
+    @app.post("/api/jobs/{jid}/projects")
+    async def choose_projects(jid: str, body: Bullets):
+        """Show these projects from your bank on this resume, then rebuild the PDF."""
+        package = dict(store.job(jid).get("package") or {})
+        if not package.get("projects"):
+            raise ValueError("Tailor the resume first.")
+        if jid in workflow.progress:
+            raise ValueError("Wait for the current run to finish.")
+        if not set(body.on) & {c["id"] for c in package["projects"]}:
+            raise ValueError("Keep at least one project.")
+        package.update(projects=projects.switch(package["projects"], body.on), own_projects=True)
         store.update(jid, {"package": package})
         workflow.start(jid, "rebuild")
         return {"started": True}

@@ -172,6 +172,9 @@ def render(original, secs):
     if not preamble.strip() or preamble.lstrip().startswith("## "):
         preamble = "# Master profile"
     order = SECTIONS + [s for s in secs if s not in SECTIONS]
+    if "Project Bank" in secs:  # optional, so not in SECTIONS, but it belongs next to the projects it draws on
+        order.remove("Project Bank")
+        order.insert(order.index("Projects") + 1, "Project Bank")
     parts = [preamble, ""]
     for name in order:
         parts += [f"## {name}", "", secs.get(name, "").rstrip("\n"), ""]

@@ -454,7 +454,7 @@ async def test_advise_produces_package_without_browser(store, monkeypatch):
         return {}
     monkeypatch.setattr(ai.Model, "json", fake_json)
 
-    async def fake_build(store_, jid, skills=None, *, categories=None, edits=None, max_pages=1, attempts=8):
+    async def fake_build(store_, jid, skills=None, *, categories=None, edits=None, max_pages=1, attempts=8, projects=()):
         return {"path": "artifacts/x/resume.pdf", "sha256": "abc", "pages": 1, "diff": "", "warning": "", "dropped": [],
                 "skills_block": "\\textbf{Programming:}\nPython\\par", "tex_path": "artifacts/x/resume.tex", "categories": categories}
     monkeypatch.setattr(wf_module, "build_resume", fake_build)
