@@ -1,7 +1,7 @@
 import {useState} from 'react';
 import {ArrowUp, Check, CircleAlert, Download, ExternalLink, FileText, Plus, RefreshCw, Sparkles, Trash2, X} from 'lucide-react';
-import {api, date, Obj, PanelProps, webLink} from '../api';
-import {Button, Logo, Progress} from '../ui';
+import {api, date, Obj, PanelProps, SENT, webLink} from '../api';
+import {Button, Logo, OutcomeSelect, Progress} from '../ui';
 import {FitPanel, LetterPanel} from './JobDetail';
 import {Reconnect} from './SimpleSettings';
 
@@ -70,7 +70,7 @@ export function SimpleJob({job, stage, state, run, busy, error, close, remove, k
           <Button disabled={working} onClick={remove}><Trash2 size={14}/>Delete</Button>
           <div className="row-actions">{webLink(job.application_url || job.url) && <a className="btn" href={job.application_url || job.url} target="_blank" rel="noreferrer">Open posting <ExternalLink size={13}/></a>}
             <Button primary disabled={working || !!busy} onClick={() => run('applied', () => api(`/jobs/${job.id}/applied`, 'POST'), 'Marked as applied.')}><Check size={15}/>Mark as applied</Button></div></>
-        : <><span className="small muted">Applied {date(job.submitted_at || job.created_at)}</span>{webLink(job.portal_url || job.url) && <a className="btn" href={job.portal_url || job.url} target="_blank" rel="noreferrer">Open posting <ExternalLink size={13}/></a>}</>}
+        : <><div className="row-actions">{SENT.includes(job.status) && <OutcomeSelect job={job} run={run} busy={busy}/>}<span className="small muted">Applied {date(job.submitted_at || job.created_at)}</span></div>{webLink(job.portal_url || job.url) && <a className="btn" href={job.portal_url || job.url} target="_blank" rel="noreferrer">Open posting <ExternalLink size={13}/></a>}</>}
       </footer>
     </section>
   </div>;
@@ -146,10 +146,12 @@ function PickFirst({a, must, skipped, disabled, tailor}: {a: Obj, must: string[]
 }
 
 function ResumePanel({job, p, state, run, busy, working, verified, locked, goProfile}: PanelProps & {job: Obj, p?: Obj, working: boolean, verified: boolean, locked: boolean, goProfile: () => void}) {
-  const r = p?.resume, a = p?.ats, bullets: Obj[] = p?.bullets || [];
+  const r = p?.resume, a = p?.ats, bullets: Obj[] = p?.bullets || [], projects: Obj[] = p?.projects || [];
   const tailor = () => run('resume', () => api(`/jobs/${job.id}/resume`, 'POST'));
   const revise = (body: Obj) => run('revise', () => api(`/jobs/${job.id}/revise`, 'POST', body));
   const toggle = (id: string) => run('bullets', () => api(`/jobs/${job.id}/bullets`, 'POST', {on: bullets.filter(b => b.id === id ? !b.on : b.on).map(b => b.id)}));
+  const showProject = (id: string) => run('projects', () => api(`/jobs/${job.id}/projects`, 'POST', {on: projects.filter(x => x.id === id ? !x.on : x.on).map(x => x.id)}));
+  const onlyProject = projects.filter(x => x.on).length === 1, noRoom = projects.filter(x => x.on && !x.placed).map(x => x.name);
   if (!r && verified && job.ats?.total) return <PickFirst a={job.ats} must={job.must_skills || []} skipped={job.skip_skills || []} disabled={!!busy || working} tailor={choices => run('resume', () => api(`/jobs/${job.id}/resume`, 'POST', choices))}/>;
   if (!r) return <div className="sub-panel letter-empty"><span className="empty-orb"><FileText size={22}/></span><h3>Resume for this job</h3>
     <p className="sub-text">Picks the skills that matter here and rewords your bullets with the posting’s terms. One page, your facts only.</p>
@@ -166,6 +168,10 @@ function ResumePanel({job, p, state, run, busy, working, verified, locked, goPro
     <div className="metric-row"><span><b>{r.pages}</b>page{r.pages === 1 ? '' : 's'}</span>{a && <span><b>{a.before}% → {a.percent}%</b>ATS keywords, before and after</span>}</div>
     {!old && p?.left_out_skills?.length > 0 && <p className="sub-text">From your own resume, no room for: {p.left_out_skills.join(', ')}. Ask below if you want one of them back.</p>}
     {r.warning && <div className="hint warn">{r.warning}</div>}</div>
+    {!old && projects.length > 0 && <div className="sub-panel"><h3>Projects</h3><p className="sub-text">Picked for this job from the Project Bank in your profile. Tick others to swap them. The PDF updates right away.</p>
+      {noRoom.length > 0 && <div className="hint warn"><CircleAlert size={16}/><span>No room on one page for {noRoom.join(', ')}. Untick another project to make space.</span></div>}
+      {projects.map(x => <label className={'change' + (x.on ? '' : ' off')} key={x.id}><input type="checkbox" checked={x.on} disabled={!!busy || working || locked || x.on && onlyProject} onChange={() => showProject(x.id)}/>
+        <span><b>{x.name}</b>{x.on && (x.text || []).map((t: string) => <span className="new" key={t}>{t}</span>)}</span></label>)}</div>}
     {bullets.length > 0 && <div className="sub-panel"><h3>Reworded bullets</h3><p className="sub-text">Untick one to keep your own wording. The PDF updates right away.</p>
       {bullets.map(b => <label className={'change' + (b.on ? '' : ' off')} key={b.id}><input type="checkbox" checked={b.on} disabled={!!busy || working || locked} onChange={() => toggle(b.id)}/>
         <span><span className="new">{b.after}</span><span className="old">Yours: {b.before}</span></span></label>)}</div>}

@@ -5,7 +5,7 @@ import shutil
 import pytest
 from fastapi.testclient import TestClient
 
-from jobapplier import ai, documents, tailoring, voice
+from jobapplier import ai, documents, projects, tailoring, voice
 from jobapplier import workflow as wf_module
 from jobapplier.store import Store
 from jobapplier.workflow import Workflow
@@ -515,3 +515,148 @@ def test_the_tailored_pdf_is_named_after_you_the_company_and_the_number(tmp_path
         s.update(jid, {"company": "Texas Instruments / TI", "package": {"resume": {"path": "artifacts/resume.pdf"}}})
         header = client.get(f"/api/jobs/{jid}/resume.pdf").headers["content-disposition"]
         assert header.startswith("inline") and "Mustafa%20Omran%20-%20Texas%20Instruments%20TI-1.pdf" in header.replace('"', "").replace(" ", "%20")
+
+
+async def test_outcome_of_an_application_is_recorded_and_reaches_the_sheet(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from jobapplier import followups
+    from jobapplier.app import create_app
+    from jobapplier.tracker import FIELDS, Tracker
+
+    async def no_logo(*a, **k):
+        return None
+    monkeypatch.setattr("jobapplier.logos.ensure_logo", no_logo)
+    app = create_app(tmp_path)
+    with TestClient(app) as client:
+        st = app.state.store
+        h = {"X-Workspace-Token": client.get("/api/bootstrap").json()["token"]}
+        job, _ = st.add_job("https://jobs.example.com/outcome")
+        send = lambda status: client.post(f"/api/jobs/{job['id']}/outcome", json={"status": status}, headers=h)  # noqa: E731
+        assert send("rejected").status_code == 400  # not applied to yet
+        st.update(job["id"], {"status": "applied", "submitted_at": "2026-10-01", "action_required": {"kind": "interview", "message": "x"}}, invalidate=False)
+        assert send("nonsense").status_code == 422
+        assert send("interview").json()["status"] == "interview" and st.job(job["id"])["action_required"]
+        assert followups.cadence(st.job(job["id"]))["urgency"] == "none"
+        assert client.post(f"/api/jobs/{job['id']}/applied", headers=h).status_code == 400  # already sent
+        done = send("rejected").json()
+        assert done["status"] == "rejected" and done["action_required"] is None and done["submitted_at"] == "2026-10-01"
+
+        # the sheet still says Applied: it gets the outcome, and never turns it back
+        st.set("settings", {**st.settings(), "sheet_sync_enabled": True})
+        t = Tracker(st)
+        monkeypatch.setattr(t, "connected", lambda: True)
+        written = []
+
+        async def request(method, body=None, link=None):
+            written.append(body)
+            return {}
+        t.request = request
+        t.rows = AsyncMock(return_value=[{"_row": 2, FIELDS["id"]: job["id"], FIELDS["status"]: "Applied"}])
+        await t.sync()
+        assert st.job(job["id"])["status"] == "rejected" and written[0]["updates"][0]["values"]["Status"] == "Rejected"
+        st.set("settings", {**st.settings(), "sheet_sync_enabled": False})
+        assert send("applied").json()["status"] == "applied"  # a misclick can be undone
+        t.rows = AsyncMock(return_value=[{"_row": 2, FIELDS["id"]: job["id"], FIELDS["status"]: "Rejected"}])
+        st.set("settings", {**st.settings(), "sheet_sync_enabled": True})
+        await t.sync()
+        assert written[-1]["updates"][0]["values"]["Status"] == "Applied"
+
+
+async def test_reading_a_posting_again_keeps_the_outcome(store, monkeypatch):
+    async def read(self, jid, model=None, text=None):
+        return None
+    monkeypatch.setattr(Workflow, "research", read)
+    job, _ = store.add_job("https://jobs.example.com/kept")
+    for status in ("interview", "rejected", "withdrawn"):
+        store.update(job["id"], {"status": status}, invalidate=False)
+        await Workflow(store, None, None).run(job["id"], "research")
+        assert store.job(job["id"])["status"] == status
+
+
+# ---- the project bank ----
+BANK = """
+## Project Bank
+
+Pick from these.
+
+### Taco Rush
+- Dates: Nov 2026 - Dec 2026
+- Tech: C & ADC
+- Best for: embedded
+- Built a game in C with 100% of the audio in interrupts.
+- Wrote drivers.
+- Filtered ADC spikes.
+
+### Web App
+- Tech: React
+- Link: https://github.com/me/web_app
+- Built a web app.
+
+### Drone
+- Rebuilt a hexacopter.
+"""
+WITH_PROJECTS = TEX.replace("\\section{TECHNICAL SKILLS}", "\\section{PROJECTS}\n\\textbf{Old}\\par\n\\begin{itemize}\n\\item An old project bullet.\n\\end{itemize}\n\\section{TECHNICAL SKILLS}")
+
+
+def test_the_bank_is_read_and_choices_are_checked():
+    items = projects.bank(PROFILE + BANK)
+    assert [p["id"] for p in items] == ["taco_rush", "web_app", "drone"] and len(items[0]["bullets"]) == 3 and items[0]["best_for"] == "embedded"
+    got = projects.choose([{"id": "web_app", "bullets": [9, "1"]}, {"id": "made_up"}, {"id": "taco_rush", "bullets": [3, 1, 3]}], items)
+    assert [(c["id"], c["on"], c["bullets"]) for c in got] == [("web_app", True, [1]), ("taco_rush", True, [3, 1]), ("drone", False, [1])]
+    assert [c["id"] for c in projects.choose("junk", items) if c["on"]] == ["taco_rush", "web_app"]
+    assert [c["id"] for c in projects.switch(got, ["drone", "taco_rush"]) if c["on"]] == ["taco_rush", "drone"]
+    assert [c["id"] for c in projects.current(got, items[:1])] == ["taco_rush"]
+    tex = projects.put(WITH_PROJECTS, [t for _, t in projects.entries(got, items)])
+    assert "An old project" not in tex and "100\\%" in tex and "C \\& ADC" in tex and "web\\_app" in tex and "TECHNICAL SKILLS" in tex
+    assert projects.put(TEX, ["x"]) == TEX and projects.bank(PROFILE) == []
+
+
+def test_the_bank_stays_beside_the_projects_when_the_profile_is_rebuilt():
+    from jobapplier import profile as profiledoc
+    text, _ = profiledoc.append(PROFILE + BANK, {"Skills": ["- Verilog"]})
+    assert text.index("## Projects") < text.index("## Project Bank") < text.index("## Skills") and len(projects.bank(text)) == 3
+
+
+@latex
+async def test_projects_are_picked_for_the_job_and_can_be_switched(store, monkeypatch):
+    documents.save_latex_source(store, WITH_PROJECTS)
+    store.save_profile_text(PROFILE + BANK, "seed")
+    jid = store.add_job("https://jobs.example.com/bank")[0]["id"]
+    store.update(jid, {"description": POSTING, "keywords": ["Python"], "status": "saved"}, invalidate=False)
+    asked = {}
+
+    async def answer(self, task, data, stable=None, **kw):
+        asked.update(data, task=task)
+        return {**TAILORED, "bullets": [], "projects": [{"id": "drone", "bullets": [1]}]}
+    monkeypatch.setattr(ai.Model, "json", answer)
+    wf = Workflow(store, None, None)
+    await wf.run(jid, "resume")
+    p = store.job(jid)["package"]
+    tex = lambda: (store.root / store.job(jid)["package"]["resume"]["tex_path"]).read_text()  # noqa: E731
+    assert len(asked["project_bank"]) == 3 and "project_bank" in asked["task"] and not any("old project" in b["text"] for b in asked["bullets"])
+    assert [c["id"] for c in p["projects"] if c["placed"]] == ["drone"] and "hexacopter" in tex() and "old project" not in tex()
+    store.update(jid, {"package": {**p, "projects": projects.switch(p["projects"], ["taco_rush", "drone"])}})
+    await wf.run(jid, "rebuild")
+    assert tex().index("hexacopter") < tex().index("Taco Rush") and store.job(jid)["package"]["resume"]["pages"] == 1
+
+
+@latex
+async def test_a_project_that_does_not_fit_is_left_off_before_wanted_skills(store):
+    documents.save_latex_source(store, WITH_PROJECTS)
+    jid = store.add_job("https://jobs.example.com/full")[0]["id"]
+    long = lambda n: "\\textbf{P%d}\\par\n\\begin{itemize}\n%s\n\\end{itemize}" % (n, "\n".join(["\\item Line."] * 12))  # noqa: E731
+    result = await documents.build_resume(store, jid, categories=[{"name": "A", "items": ["Python"]}], keep={"python"}, projects=[(str(n), long(n)) for n in range(3)])
+    assert result["pages"] == 1 and result["projects"] == ["0"] and result["categories"][0]["items"] == ["Python"]
+
+
+@latex
+async def test_only_your_own_pick_of_a_third_project_costs_your_skills(store):
+    documents.save_latex_source(store, WITH_PROJECTS)
+    jid = store.add_job("https://jobs.example.com/third")[0]["id"]
+    entry = "\\textbf{P}\\par\n\\begin{itemize}\n" + "\\item Line.\n" * 3 + "\\end{itemize}"
+    skills = [{"name": f"G{g}", "items": [f"Skill {g}{i}" for i in range(9)]} for g in range(12)]
+    build = lambda squeeze: documents.build_resume(store, jid, categories=skills, squeeze=squeeze,  # noqa: E731
+                                                   base={i.lower() for c in skills for i in c["items"]}, projects=[(str(n), entry) for n in range(3)])
+    auto, mine = await build(False), await build(True)
+    assert auto["pages"] == mine["pages"] == 1 and len(auto["projects"]) < 3 and len(mine["projects"]) == 3

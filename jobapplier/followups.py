@@ -10,8 +10,10 @@ Company history reports facts about an employer's responsiveness to you, never a
 high-volume inbox as often as anything else."""
 from datetime import date, datetime, timedelta
 
+from .store import SENT
+
 CADENCE = {"applied_first": 7, "applied_next": 7, "applied_max": 2, "responded_first": 1, "responded_next": 3, "cold_after": 2}
-WAITING = {"submitted", "applied"}
+WAITING = {"submitted", "applied", "interview"}
 REPLIED = {"interview", "assessment", "action_required", "offer"}
 BANNED_OPENERS = ["just checking in", "just following up", "touching base", "circling back", "i wanted to follow up",
                   "i hope this email finds you well", "i hope this message finds you well"]
@@ -49,7 +51,7 @@ def cadence(job, today=None):
             phase, reason = "responded", f"They wrote on {since} ({email.get('kind', '').replace('_', ' ')}); no reply from you recorded."
         urgency = "urgent" if today >= next_at else "waiting"
         return {"urgency": urgency, "next_at": next_at.isoformat(), "days_since": (today - since).days, "count": count, "phase": phase, "reason": reason}
-    if email and email.get("kind") == "rejection":
+    if status == "interview" or email and email.get("kind") == "rejection":  # they answered: no "any news?" reminder
         return none
     if count >= CADENCE["applied_max"]:
         return {"urgency": "cold", "next_at": "", "days_since": (today - applied).days, "count": count, "phase": "applied",
@@ -92,8 +94,8 @@ def company_history(company, jobs, today=None):
     """What this employer has done with your applications so far: counts and a plain label, no verdict."""
     today = today or date.today()
     mine = [j for j in jobs if j.get("company_id") == company["id"]]
-    sent = [j for j in mine if j.get("status") in {"submitted", "applied", "rejected", "offer"} and j.get("submitted_at")]
-    responded = [j for j in sent if j.get("last_email") or j.get("action_required") or j.get("status") in {"rejected", "offer"}]
+    sent = [j for j in mine if j.get("status") in SENT and j.get("submitted_at")]
+    responded = [j for j in sent if j.get("last_email") or j.get("action_required") or j.get("status") in {"interview", "rejected", "offer"}]
     silent = [j for j in sent if j not in responded]
     oldest_silent = min((_day(j["submitted_at"]) for j in silent if _day(j["submitted_at"])), default=None)
     if not sent:

@@ -8,7 +8,7 @@ function applyTheme(theme: Theme) {
   try {localStorage.setItem('theme', theme);} catch {/* private mode */}
 }
 import {ArrowUpRight, Check, CircleAlert, ClipboardCheck, Link2, LoaderCircle, Mail, Moon, Plus, Radar, RefreshCw, Search, ShieldCheck, Square, Sun, X} from 'lucide-react';
-import {ago, api, date, hasToken, labels, matches, Obj, pad, setToken} from './api';
+import {ago, api, date, hasToken, labels, matches, Obj, pad, SENT, setToken} from './api';
 import {Button, Logo} from './ui';
 import {Profile} from './screens/Profile';
 import {Companies} from './screens/Companies';
@@ -71,7 +71,7 @@ export default function Classic() {
   const actionJobs = jobs.filter(j => j.action_required || j.status_suggestion);
   const followups: Obj[] = state.followups || [];
   const dueFollowups = followups.filter(f => ['urgent', 'overdue'].includes(f.urgency));
-  const held = jobs.filter(j => j.referral_status === 'pending' && !['submitted', 'applied'].includes(j.status));
+  const held = jobs.filter(j => j.referral_status === 'pending' && !SENT.includes(j.status));
   const questions = [
     ...(state.companies || []).flatMap((c: Obj) => c.questions.filter((q: Obj) => !q.answer).map((q: Obj) => ({...q, company: c}))),
     ...jobs.filter(j => j.status === 'needs_attention' && j.package?.unresolved?.length).map(j => ({id: 'job-' + j.id, question: j.package.unresolved[0],
@@ -82,7 +82,7 @@ export default function Classic() {
   const filtered = jobs.filter(j => matches(j, query) && (filter === 'all'
     || filter === 'review' && ['ready', 'approved', 'needs_attention'].includes(j.status)
     || filter === 'pending' && j.referral_status === 'pending'
-    || filter === 'submitted' && ['submitted', 'applied'].includes(j.status)
+    || filter === 'submitted' && SENT.includes(j.status)
     || filter === 'saved' && j.status === 'saved'
     || filter === 'action' && j.action_required));
   const active = jobs.find(j => j.id === detail);
@@ -114,9 +114,9 @@ export default function Classic() {
   const followupNote = tracker && dueFollowups.length ? ` ${plural(dueFollowups.length, 'follow-up')} due.` : '';
   const discovered: Obj[] = (Object.values(state.discovered || {}) as Obj[]).sort((a: any, b: any) => (b.found_at || '').localeCompare(a.found_at || ''));
   const funnel = (() => {  // Tracker: how applications are doing, from data already in the workspace
-    const sent = jobs.filter(j => ['submitted', 'applied', 'rejected', 'offer'].includes(j.status));
-    const replied = sent.filter(j => j.last_email || j.action_required || ['rejected', 'offer'].includes(j.status));
-    const interviews = sent.filter(j => j.action_required?.kind === 'interview' || j.last_email?.kind === 'interview');
+    const sent = jobs.filter(j => SENT.includes(j.status));
+    const replied = sent.filter(j => j.last_email || j.action_required || ['interview', 'rejected', 'offer'].includes(j.status));
+    const interviews = sent.filter(j => j.status === 'interview' || j.action_required?.kind === 'interview' || j.last_email?.kind === 'interview');
     const rejected = sent.filter(j => j.status === 'rejected'), offers = sent.filter(j => j.status === 'offer');
     const withRef = sent.filter(j => j.referral_status === 'received'), refAdvanced = withRef.filter(j => replied.includes(j) && j.status !== 'rejected');
     const byMode = ['manual', 'advisor', 'assisted', 'autonomous'].map(m => [m, sent.filter(j => (j.mode || 'manual') === m).length, sent.filter(j => (j.mode || 'manual') === m && replied.includes(j) && j.status !== 'rejected').length] as const).filter(x => x[1] > 0);

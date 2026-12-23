@@ -190,8 +190,9 @@ input[type="checkbox"] { width: 14px; height: 14px; accent-color: var(--rule); c
 .log-row .meta { font: 11.5px var(--mono); color: var(--muted); margin-top: 4px; }
 
 /* status colors */
-.s-new, .s-not_sought, .s-proceed_without, .s-rejected { color: var(--muted); }
-.s-preparing, .s-submitting, .s-ready, .s-approved, .s-advised { color: var(--blue); }
+.s-new, .s-not_sought, .s-proceed_without, .s-withdrawn { color: var(--muted); }
+.s-rejected { color: var(--red); }
+.s-preparing, .s-submitting, .s-interview, .s-ready, .s-approved, .s-advised { color: var(--blue); }
 .s-needs_attention, .s-uncertain, .s-pending { color: var(--amber); }
 .s-submitted, .s-received, .s-applied, .s-offer { color: var(--green); }
 .badge { display: inline-flex; align-items: center; gap: 7px; padding: 4px 10px; border-radius: 99px; font-size: 12px; white-space: nowrap; border: 1px solid var(--line-2); }
@@ -622,6 +623,12 @@ pre.tex { max-height: 320px; }
 .row-ats { font-size: 12.5px; color: var(--muted); white-space: nowrap; }
 .row-ats b { color: var(--text); font-weight: 500; }
 .row-end { justify-self: start; white-space: nowrap; }
+select.outcome { width: 122px; padding: 5px 28px 5px 12px; border-radius: 99px; font-size: 12.5px; background-color: transparent; cursor: pointer; }
+select.outcome:hover:not(:disabled) { border-color: currentColor; }
+select.outcome option { color: var(--text); }
+.applied-on { display: block; margin: 4px 0 0 13px; font-size: 11.5px; color: var(--muted); }
+.applied-on.amber { color: var(--amber); }
+.outcomes { display: flex; flex-wrap: wrap; gap: 8px; padding: 14px 0 4px; }
 .verdict { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 24px; align-items: center; }
 .verdict-num { display: grid; justify-items: center; }
 .verdict-num b { font: 400 60px/1 var(--serif); letter-spacing: -.03em; }

@@ -29,9 +29,11 @@ export async function api(path: string, method = 'GET', body?: unknown, retry = 
 
 export const labels: Obj = {
   new: 'Queued', preparing: 'Preparing', needs_attention: 'Needs attention', ready: 'Ready to review',
-  approved: 'Approved', submitting: 'Submitting', submitted: 'Submitted', uncertain: 'Check outcome', applied: 'Applied', saved: 'To apply', advised: 'Advised', rejected: 'Rejected', offer: 'Offer',
+  approved: 'Approved', submitting: 'Submitting', submitted: 'Submitted', uncertain: 'Check outcome', applied: 'Applied', saved: 'To apply', advised: 'Advised', rejected: 'Rejected', offer: 'Offer', interview: 'Interview', withdrawn: 'Withdrawn',
   pending: 'Pending referral', not_sought: 'Not sought', received: 'Referral received', proceed_without: 'Proceed without referral',
 };
+/** An application you sent, wherever it stands now. */
+export const SENT = ['applied', 'submitted', 'interview', 'offer', 'rejected', 'withdrawn'];
 export const initials = (name: string) => (name || '?').split(/[ .-]+/).filter(Boolean).slice(0, 2).map(x => x[0]).join('').toUpperCase();
 // A bare date (2026-12-17) is a calendar day, not midnight UTC, which would show as the day before in the US.
 export const date = (value: string) => value ? new Date(value.length === 10 ? value + 'T12:00:00' : value).toLocaleDateString(undefined, {month: 'short', day: 'numeric'}) : '—';

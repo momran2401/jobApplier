@@ -13,7 +13,7 @@ import httpx
 
 from . import followups
 from .security import save_secret, secret
-from .store import PASTED, canonical_url, now
+from .store import OUTCOMES, PASTED, SENT, canonical_url, now
 
 SCRIPT = Path(__file__).resolve().parent.parent / "tracker" / "Code.gs"
 FIELDS = {
@@ -33,6 +33,7 @@ FIELDS = {
 MODE = {"manual": "Applied myself", "advisor": "Advisor", "assisted": "AI Applier", "autonomous": "Autonomous", "": ""}
 STATUS = {"new": "Queued", "preparing": "Preparing", "needs_attention": "Needs attention", "ready": "Ready to review",
           "applied": "Applied", "saved": "To apply", "advised": "Advised", "rejected": "Rejected", "offer": "Offer",
+          "interview": "Interview", "withdrawn": "Withdrawn",
           "approved": "Approved", "submitting": "Submitting", "submitted": "Submitted", "uncertain": "Check outcome"}
 REFERRAL = {"not_sought": "Not sought", "pending": "Pending referral", "received": "Referral received",
             "proceed_without": "Proceed without referral"}
@@ -150,7 +151,7 @@ class Tracker:
 
     def import_remote(self, job, row):
         changes = {}
-        if self.remote_submitted(row) and job["status"] not in {"submitted", "submitting", "applied"}:
+        if self.remote_submitted(row) and job["status"] not in SENT | {"submitting"}:
             changes.update(status="submitted", confirmation="Existing application recorded in your tracker",
                            submitted_at=str(self.row_value(row, "submitted_at")) or None)
         if self.remote_hold(row) and job["referral_status"] != "pending":
@@ -237,6 +238,8 @@ class Tracker:
                     preserve = set(PRESERVE)
                     if row and self.remote_submitted(row):
                         preserve |= {"status", "submitted_at", "confirmation"}
+                        if job["status"] in OUTCOMES or job["status"] == "applied" and job.get("outcome_at"):
+                            preserve.discard("status")  # an outcome recorded here is newer than the sheet's "Applied"
                     if row is None:
                         appends.append({"values": {FIELDS[k]: cell(v) for k, v in values.items()}})
                     else:

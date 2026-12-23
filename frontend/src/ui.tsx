@@ -1,7 +1,18 @@
 import {useEffect, useState} from 'react';
 import type {ReactNode} from 'react';
 import {LoaderCircle, Orbit} from 'lucide-react';
-import {labels} from './api';
+import {api, labels, Obj, Run} from './api';
+
+const OUTCOMES = [['applied', 'Waiting'], ['interview', 'Interview'], ['offer', 'Offer'], ['rejected', 'Rejected'], ['withdrawn', 'Withdrawn']];
+
+/** Where an application stands. Picking another one saves it right away. */
+export function OutcomeSelect({job, run, busy}: {job: Obj, run: Run, busy: string}) {
+  const value = job.status === 'submitted' ? 'applied' : job.status;
+  return <select className={'outcome s-' + (value === 'applied' ? 'new' : value)} aria-label={`Status of ${job.company || 'this application'}`} value={value} disabled={!!busy}
+    onChange={e => run('outcome', () => api(`/jobs/${job.id}/outcome`, 'POST', {status: e.target.value}), `${job.company || 'Application'}: ${OUTCOMES.find(([v]) => v === e.target.value)?.[1]}.`)}>
+    {OUTCOMES.map(([v, t]) => <option key={v} value={v}>{t}</option>)}</select>;
+}
+
 export function Badge({status}: {status: string}) {
   return <span className={'badge s-' + status}><i/>{labels[status] || status}</span>;
 }

@@ -352,12 +352,16 @@ def base_skills(source, settings):
     return out
 
 
-async def build_resume(store, jid, skills=None, *, categories=None, edits=None, max_pages=1, keep=(), base=(), core=(), fill=None):
+async def build_resume(store, jid, skills=None, *, categories=None, edits=None, max_pages=1, keep=(), base=(), core=(), fill=None, projects=(), squeeze=False):
     """Tailored resume PDF. With `categories`, the skills block is rendered in the resume's style and trimmed, lowest
     priority first, to the largest set that fits `max_pages` (the one-page rule); compiling is quick, so the cut is
     found by bisection instead of a fixed number of tries. If no set fits, your own skills block is used, and then
     your own bullets too, so a one-page master always gives a one-page result. `edits` are experience edits.
-    `fill` may add to the categories that fit; what it adds stays only if the page count does."""
+    `fill` may add to the categories that fit; what it adds stays only if the page count does. `projects` are the
+    (id, TeX) entries for the PROJECTS section, most relevant first: as many go in as the page holds. The
+    second may cost skills this job doesn't ask for, never one in `keep` or `core`. A third must not cost any skill
+    of your own (`base`) either, unless you picked it yourself (`squeeze`)."""
+    from .projects import put, slot  # it uses this file's escaping
     docs, settings = store.documents(), store.settings()
     source = next((d for d in docs if d["kind"] == "latex"), None)
     master = next((d for d in docs if d["kind"] == "resume" and d["path"].endswith(".pdf")), None)
@@ -365,7 +369,7 @@ async def build_resume(store, jid, skills=None, *, categories=None, edits=None, 
     out.mkdir(parents=True, mode=0o700)
     diff, warning, dropped, skills_block, tex, cats = "", "", [], "", "", []
     start = end = None
-    note, edits_kept = "", bool(edits)
+    note, edits_kept, placed = "", bool(edits), []
     if source:
         main = main_tex(source, settings)
         main_path = store.root / "documents" / source["id"] / "project" / main
@@ -383,6 +387,9 @@ async def build_resume(store, jid, skills=None, *, categories=None, edits=None, 
         base_tex = apply_edits(old, edits) if edits else old
         if edits:
             replace_block(base_tex, start, end, "")  # markers must survive the edits
+        projects = list(projects) if slot(base_tex) else []
+        placed = [p for p, _ in projects]
+        with_projects = lambda text: put(text, [tex for p, tex in projects if p in placed])  # noqa: E731
         cats = [dict(c, items=list(c.get("items") or [])) for c in (categories or [])]  # copies: trimming mutates
         original_block = block_between(old, start, end)
         limit = max(max_pages, baseline_pages)
@@ -395,6 +402,13 @@ async def build_resume(store, jid, skills=None, *, categories=None, edits=None, 
             states = [(cats, [])]  # every step of the trim, from everything down to a single skill
             while trimmed := trim_line([dict(c, items=list(c["items"])) for c in states[-1][0]], keep, base, core):
                 states.append((trimmed[0], states[-1][1] + [trimmed[1]]))
+            while len(placed) > 1:
+                need = {i.lower() for c in cats for i in c["items"]} & (set(keep) | set(core) | (set(base) if len(placed) > 2 and not squeeze else set()))
+                least = [c for c, _ in states if need <= {i.lower() for g in c for i in g["items"]}][-1]
+                if (await build(replace_block(with_projects(base_tex), start, end, render_skills(least, original_block))))[1] <= limit:
+                    break
+                placed = placed[:-1]
+            base_tex = with_projects(base_tex)
             versions = [replace_block(base_tex, start, end, render_skills(c, original_block)) for c, _ in states]
             pick, (pdf, pages) = 0, await build(versions[0])
             if pages > limit:
@@ -418,11 +432,15 @@ async def build_resume(store, jid, skills=None, *, categories=None, edits=None, 
                 note = "Your own skills section was kept: no tailored version fit on one page."
             pdf, pages = await build(new)
             if pages > limit and edits:
-                new, edits_kept = old, False
+                new, edits_kept = with_projects(old), False
                 note = "Your original wording was kept: the tailored version did not fit on one page."
                 pdf, pages = await build(new)
+            if pages > limit and placed:
+                new, placed = old, []
+                note = "Your resume's own projects were kept: the chosen ones did not fit on one page."
+                pdf, pages = await build(new)
         else:
-            new = replace_skills(base_tex, start, end, skills or [])
+            new = replace_skills(with_projects(base_tex), start, end, skills or [])
             pdf, pages = await build(new)
         tex = new
         diff = "".join(difflib.unified_diff(old.splitlines(True), new.splitlines(True), fromfile="Master", tofile="Tailored"))
@@ -443,7 +461,7 @@ async def build_resume(store, jid, skills=None, *, categories=None, edits=None, 
     return {"path": str((out / "resume.pdf").relative_to(store.root)), "sha256": hashlib.sha256((out / "resume.pdf").read_bytes()).hexdigest(),
             "pages": pages, "diff": diff, "warning": warning, "dropped": dropped, "skills_block": skills_block.strip(),
             "tex_path": str((out / "resume.tex").relative_to(store.root)) if tex else "",
-            "categories": cats, "edits_kept": edits_kept}
+            "categories": cats, "edits_kept": edits_kept, "projects": placed}
 
 
 LETTER_TEMPLATE = r"""\documentclass[11pt]{article}

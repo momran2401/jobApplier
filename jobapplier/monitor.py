@@ -174,7 +174,7 @@ class Monitor:
                                           "at": message["at"], "link": message.get("link", ""), "summary": summary, "exact": exact}}
                 if kind in {"interview", "assessment", "action_required", "offer"}:
                     changes["action_required"] = {"kind": kind, "message": (str(r.get("action") or summary))[:300], "at": message["at"], "link": message.get("link", "")}
-                if kind in STATUS_FOR and job["status"] in {"submitted", "applied"}:
+                if kind in STATUS_FOR and job["status"] in {"submitted", "applied", "interview"}:
                     if exact:
                         changes["status"] = STATUS_FOR[kind]
                     else:  # the email matched the company but not clearly this role: suggest, you confirm

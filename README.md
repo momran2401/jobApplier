@@ -49,6 +49,9 @@ keyword percentage. Open a job and choose **Apply** or **Don't apply**. Apply sa
 company's site and click **Mark as applied**. If a site blocks reading, choose **Description** and
 paste the text instead; the link is optional. A job whose page was misread also has a box for pasting the real description.
 
+Under **Applied**, each job has a status you can change: Waiting, Interview, Offer, Rejected or Withdrawn. The buttons above the list filter by it,
+and the tracker sheet gets the same status.
+
 Every posting has its own number (#12), which never changes or gets reused when you delete one. Search for it to jump to the job. The tailored
 resume saves as `First Last - Company-12.pdf`.
 
@@ -59,6 +62,11 @@ other skills from your own resume.
 **The match score** is computed, not guessed. The posting becomes one checklist, every AI you ticked judges you against that same list, and a fixed
 formula turns the verdicts into the score. Scoring again gives the same number unless your profile or the posting changed, or an AI that had not
 answered now does. If an AI refuses your account, **Reconnect** in Settings opens its sign-in.
+
+**Projects** on the resume change with the job. Keep every project you might show under `## Project Bank` in your
+profile: a `###` heading, `Dates`, `Tech`, `Best for`, an optional `Link`, and your bullets. Tailoring picks the 2 or 3
+projects and the bullets that fit the posting, in your words, and puts them in the `PROJECTS` section of your LaTeX.
+Tick others on the job's **Projects** panel to swap them, or ask for it under **Change something**.
 
 Posting keywords that your profile has always go on the tailored resume, if they fit on one page. Under **Posting keywords**,
 click any that are missing to add them; one your profile doesn't have is saved there too, since you are saying you have it.

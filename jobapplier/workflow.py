@@ -10,7 +10,7 @@ from bs4 import BeautifulSoup
 
 from . import fit as fitmod
 from . import profile as profiledoc
-from . import tailoring, voice
+from . import projects, tailoring, voice
 from .ai import AI_NAMES, TOOLS, Model
 from .discover import CLOSED_TEXT, cooling_down
 from .documents import (
@@ -30,7 +30,7 @@ from .knockout import scan as knockout_scan
 from .logos import ensure_logo
 from .match import match_report, pdf_text, skill_gaps
 from .security import company_credential, public_url
-from .store import digest, now, package_hash, submission_block
+from .store import SENT, digest, now, package_hash, submission_block
 
 
 def job_posting(soup):
@@ -184,7 +184,7 @@ STAGES = {**STAGES, "ingest": ["Reading document", "Comparing with profile"],
 READERS = 4  # postings read at once when a batch is pasted: two AI calls each, up to 390 MB of memory per call
 
 
-def revision_summary(before, package, add, remove, old_bullets, problems, reply):
+def revision_summary(before, package, add, remove, old_bullets, problems, reply, old_package=None):
     """What a requested change did, read from the finished resume rather than from what the AI said it did."""
     skills = lambda cats: {tailoring.flat(i): i for c in cats for i in c["items"]}  # noqa: E731
     old, new = skills(before), skills(package.get("categories") or [])
@@ -201,6 +201,9 @@ def revision_summary(before, package, add, remove, old_bullets, problems, reply)
         parts.append("Took off " + ", ".join(asked_off) + ".")
     if cut := [old[k] for k in gone if k not in told]:
         parts.append("Took off " + ", ".join(cut) + " to keep it on one page.")
+    shown = lambda p: [(c["name"], c["bullets"]) for c in p.get("projects") or [] if c["on"] and c.get("placed")]  # noqa: E731
+    if shown(package) != shown(old_package or package):
+        parts.append("Projects shown: " + ", ".join(n for n, _ in shown(package)) + ".")
     if edited:
         parts.append(f"Changed {edited} bullet{'s' if edited > 1 else ''}.")
     if lost := [a for a in asked if tailoring.flat(a) not in new]:
@@ -344,7 +347,7 @@ class Workflow:
             raise ValueError("This application is already being processed.")
         job = self.store.job(jid)
         status = job["status"]
-        if status in {"submitted", "submitting", "uncertain"} or (status == "applied" and operation not in {"research", "letter"}):
+        if status in {"submitted", "submitting", "uncertain"} or (status in SENT and operation not in {"research", "letter"}):
             raise ValueError("Check the recorded submission outcome before preparing this application again.")
         company = self.store.company_for(job, create=False)
         if operation != "research" and company and company.get("do_not_apply"):
@@ -375,7 +378,7 @@ class Workflow:
         self.progress[jid]["prior"] = prior  # where the dashboard keeps listing the job meanwhile
         stopped = False
         try:
-            self.store.update(jid, {"status": "preparing", "error": ""}, invalidate=prior != "applied")
+            self.store.update(jid, {"status": "preparing", "error": ""}, invalidate=prior not in SENT)
             if operation == "score":
                 job = self.store.job(jid)
                 self.detail(jid, "Comparing your profile with the posting")
@@ -383,14 +386,14 @@ class Workflow:
                 if report.get("score") is None and job.get("fit_score") is not None:
                     raise ValueError("No AI could score this just now, so the old score was kept. " + report.get("error", ""))
                 self.evaluate_fit(jid, self.store.link_job_company(jid), report)
-                self.store.update(jid, {"status": prior if prior in {"applied", "advised", "saved"} else "needs_attention"}, invalidate=False)
+                self.store.update(jid, {"status": prior if prior in SENT | {"advised", "saved"} else "needs_attention"}, invalidate=False)
             elif operation == "research":
                 if self.readers.locked():
                     self.detail(jid, "Waiting for the other links to finish")
                 async with self.readers:
                     await self.research(jid)
                 # Reading a posting never changes the outcome of something already applied to.
-                self.store.update(jid, {"status": prior if prior in {"applied", "advised", "saved"} else "needs_attention"}, invalidate=prior != "applied")
+                self.store.update(jid, {"status": prior if prior in SENT | {"advised", "saved"} else "needs_attention"}, invalidate=prior not in SENT)
             elif operation == "advise":
                 await self.advise(jid)
             elif operation in {"resume", "rebuild", "revise"}:
@@ -407,14 +410,14 @@ class Workflow:
                     await self.prepare(jid)
         except asyncio.CancelledError:
             stopped = True
-            self.store.update(jid, {"status": prior if prior in {"applied", "saved"} else "needs_attention", "error": "Paused. Resume when ready."})
+            self.store.update(jid, {"status": prior if prior in SENT | {"saved"} else "needs_attention", "error": "Paused. Resume when ready."})
         except Exception as exc:
             message = str(exc)[:1500]
             current = self.store.job(jid)["status"]
             if current in {"submitted", "uncertain", "submitting"}:
                 self.store.event(jid, message)
             else:
-                self.store.update(jid, {"status": prior if prior in {"applied", "saved"} else "needs_attention", "error": message})
+                self.store.update(jid, {"status": prior if prior in SENT | {"saved"} else "needs_attention", "error": message})
                 self.store.event(jid, message)
         finally:
             if self.store.settings()["sheet_sync_enabled"]:
@@ -525,6 +528,16 @@ class Workflow:
         source = latex_source(self.store)["text"]
         return tex_text(source) if source else (self.store.document_by_kind("resume") or {}).get("text", "")
 
+    def project_bank(self, profile):
+        """The projects to choose from; empty when the resume has no PROJECTS section to put them in."""
+        return projects.bank(profile) if projects.slot(latex_source(self.store)["text"]) else []
+
+    def bullets(self, profile):
+        """The resume's bullets that may be reworded. With a project bank, the PROJECTS section comes from the bank."""
+        source = latex_source(self.store)["text"]
+        a, b = projects.slot(source) if self.project_bank(profile) else (0, 0)
+        return [x for x in resume_bullets(source) if x["raw"] not in source[a:b]]
+
     async def resume(self, jid):
         """The simple view's Tailor button: skills and bullets for this job, checked, on one page."""
         old = self.store.job(jid)
@@ -536,8 +549,7 @@ class Workflow:
                     raise
         job, meta, profile = self.store.job(jid), self.store.profile(), self.store.profile_text()
         model, posting = self.model(jid), job["description"]
-        source = latex_source(self.store)["text"]
-        bullets = resume_bullets(source)
+        source, bullets, bank = latex_source(self.store)["text"], self.bullets(profile), self.project_bank(profile)
         shown = [{"id": b["id"], "text": b["text"], "max_characters": len(tailoring.bullet_text(b["text"])) + tailoring.GROWTH} for b in bullets]
         self.stage(jid, "Tailoring resume", "Choosing skills and rewording bullets")
         stable = {"profile": profile, "job": posting}
@@ -545,9 +557,10 @@ class Workflow:
         facts = "\n".join([profile, *notes])  # what you told the app about yourself for this resume counts too
         wanted, left_out = self.wanted_skills(job, profile)
         base, core = self.own_skills(profile, left_out)
-        found = await model.json(tailoring.RESUME_TASK + ("\n`earlier_requests` are changes the candidate asked for before; keep following them." if notes else ""),
+        found = await model.json(tailoring.RESUME_TASK + ("\n" + projects.PICK_RULE if bank else "") + ("\n`earlier_requests` are changes the candidate asked for before; keep following them." if notes else ""),
                                  {"resume": tex_text(source), "bullets": shown, "required_skills": wanted, "left_out": left_out,
                                   "core_skills": core, "base_skills": [i for c in base for i in c["items"]],
+                                  **({"project_bank": projects.for_model(bank)} if bank else {}),
                                   **({"earlier_requests": notes} if notes else {})}, stable=stable)
         asked = {tailoring.flat(k) for k in job.get("must_skills") or []}
         odd = [{"term": str(o.get("term")), "profile": str(o.get("profile") or "")[:80], "posting": str(o.get("posting") or "")[:80]}
@@ -571,6 +584,7 @@ class Workflow:
         changes.sort(key=lambda c: order.index(c["id"]))
         self.store.update(jid, {"keywords": keywords})
         await self.build(jid, {"categories": categories, "wanted_categories": categories, "bullets": changes, "profile_version": meta["version"],
+                               "projects": projects.choose(found.get("projects"), bank) if bank else [], "own_projects": False,
                                "tailoring_summary": plain(found.get("tailoring_summary") or ""),
                                "skill_gaps": {"in_profile": [], "gap": refused}, "suggested_edits": [], "keep": wanted, "other_meaning": odd})
         self.store.event(jid, "Resume tailored. Read the changes before you send it.")
@@ -609,7 +623,8 @@ class Workflow:
         p, ask = dict(job.get("package") or {}), job.get("resume_request") or {}
         text, add = str(ask.get("text") or ""), list(ask.get("add") or [])
         model, keywords, notes = self.model(jid), job.get("keywords") or [], job.get("resume_notes") or []
-        bullets = resume_bullets(latex_source(self.store)["text"])
+        bullets, bank = self.bullets(profile), self.project_bank(profile)
+        chosen = projects.current(p.get("projects"), bank)
         before = p.get("categories") or []
         # start from what is wanted, so something cut for space earlier can come back, unless it was only a filler
         categories, changes, remove, reply, problems = before, list(p.get("bullets") or []), [], "", []
@@ -619,6 +634,7 @@ class Workflow:
             now_on = {c["id"]: c["proposed"] for c in changes if c.get("on")}
             found = await model.json(tailoring.REVISE_TASK, {
                 "request": text, "earlier_requests": notes, "categories": before, "posting_keywords": job.get("ats"),
+                **({"project_bank": projects.for_model(bank), "projects": [{"id": c["id"], "bullets": c["bullets"]} for c in chosen if c["on"]]} if bank else {}),
                 "bullets": [{"id": b["id"], "text": b["text"], "current": now_on.get(b["id"], b["text"]),
                              "max_characters": len(tailoring.bullet_text(b["text"])) + tailoring.GROWTH} for b in bullets]},
                 stable={"profile": profile, "job": job.get("description") or ""})
@@ -631,6 +647,8 @@ class Workflow:
                     problems.append(f"{s} isn't in your profile. If you have it, say so here and I'll add it")
             if found.get("categories"):
                 categories = tailoring.arranged(found["categories"], tailoring.place(before, [], remove), [])
+            if bank and found.get("projects"):
+                chosen, p["own_projects"] = projects.choose(found["projects"], bank), True
             originals = {b["id"]: b["text"] for b in bullets}
             wanted = [b for b in found.get("bullets") or [] if isinstance(b, dict)]
             undo = {str(b.get("id")) for b in wanted if tailoring.flat(b.get("proposed")) == tailoring.flat(originals.get(str(b.get("id"))))}
@@ -648,10 +666,10 @@ class Workflow:
         skip = [s for s in job.get("skip_skills") or [] if tailoring.flat(s) not in gone | added] + remove
         keep = [k for k in p.get("keep") or [] if tailoring.flat(k) not in gone | added] + add
         old_bullets = {c["id"]: c["after"] for c in p.get("bullets") or [] if c.get("on")}
-        await self.build(jid, {"categories": categories, "wanted_categories": categories, "bullets": changes, "keep": keep, "off": remove,
+        await self.build(jid, {"categories": categories, "wanted_categories": categories, "bullets": changes, "projects": chosen, "own_projects": bool(p.get("own_projects")), "keep": keep, "off": remove,
                                "other_meaning": [o for o in p.get("other_meaning") or [] if tailoring.flat(o["term"]) not in added]})
         package = self.store.job(jid)["package"]
-        answer = revision_summary(before, package, add, remove, old_bullets, problems, reply)
+        answer = revision_summary(before, package, add, remove, old_bullets, problems, reply, p)
         chat = (p.get("chat") or []) + [{"you": text or "Add " + ", ".join(add), "app": answer, "at": now()}]
         self.store.update(jid, {"package": {**package, "chat": chat[-20:]}, "must_skills": must, "skip_skills": skip, "resume_request": None,
                                 **({"resume_notes": [*notes, text][-10:]} if text else {})}, invalidate=False)
@@ -659,23 +677,30 @@ class Workflow:
     async def rebuild(self, jid):
         """The same tailoring after you switched bullet changes on or off. No AI call."""
         p = self.store.job(jid).get("package") or {}
-        await self.build(jid, {"categories": p.get("wanted_categories") or p.get("categories") or [], "bullets": p.get("bullets") or []})
+        await self.build(jid, {"categories": p.get("wanted_categories") or p.get("categories") or [], "bullets": p.get("bullets") or [],
+                               "projects": p.get("projects") or [], "own_projects": bool(p.get("own_projects"))})
 
     async def build(self, jid, core):
         """Compile the tailored resume, then count keywords in the text a parser gets out of the finished PDF."""
         self.stage(jid, "Fitting to one page", "Compiling the PDF and keeping what fits")
         profile, master = self.store.profile_text(), self.master_text()
-        edits = tailoring.edits_for(core["bullets"], resume_bullets(latex_source(self.store)["text"]))
+        edits, bank = tailoring.edits_for(core["bullets"], self.bullets(profile)), self.project_bank(profile)
+        if bank and not any(c["on"] for c in core.get("projects") or []):
+            core["projects"] = projects.choose(None, bank)  # tailored before there was a bank
+        core["projects"] = projects.current(core.get("projects"), bank)
         job = self.store.job(jid)
         off = [*(job.get("skip_skills") or []), *core.get("off", []), *(o["term"] for o in core.get("other_meaning") or [])]
         base, always = self.own_skills(profile, off)
         names = lambda skills: {tailoring.flat(tailoring.display(s)) for s in skills}  # noqa: E731
         own = [i for c in base for i in c["items"]]
         result = await build_resume(self.store, jid, profiledoc.skills_list(profile), categories=core["categories"], edits=edits,
-                                    base=names(own), core=names(always), fill=lambda cats: tailoring.fill_lines(cats, base, SKILL_LINE, off),
+                                    projects=projects.entries(core["projects"], bank), squeeze=bool(core.get("own_projects")), base=names(own), core=names(always), fill=lambda cats: tailoring.fill_lines(cats, base, SKILL_LINE, off),
                                     keep={tailoring.flat(tailoring.display(k)) for k in (core.get("keep") or (self.store.job(jid).get("package") or {}).get("keep") or [])})
         if edits and not result.get("edits_kept", True):
             core["bullets"], edits = [{**c, "on": False} for c in core["bullets"]], []
+        by_id = {b["id"]: b for b in bank}
+        core["projects"] = [{**c, "placed": c["id"] in result["projects"], "text": [by_id[c["id"]]["bullets"][n - 1] for n in c["bullets"]]}
+                            for c in core["projects"]]
         self.stage(jid, "Checking keywords", "Reading the finished PDF the way an ATS does")
         text = await asyncio.to_thread(pdf_text, self.store.root / result["path"])
         job = self.store.job(jid)
@@ -774,7 +799,10 @@ class Workflow:
     async def tailor(self, jid, model, profile, meta, job, edits=None):
         """Skills tailoring + resume build shared by Advisor and AI Applier. Returns the package core."""
         resume_source = latex_source(self.store)["text"]
-        proposal = await model.json(TAILOR_TASK, {"profile_skills": profiledoc.skills_list(profile), "resume_source": resume_source},
+        bank = self.project_bank(profile)
+        proposal = await model.json(TAILOR_TASK + ("\n" + projects.PICK_RULE if bank else ""),
+                                    {"profile_skills": profiledoc.skills_list(profile), "resume_source": resume_source,
+                                     **({"project_bank": projects.for_model(bank)} if bank else {})},
                                     stable={"profile": profile, "job": job["description"], "company": (self.company_brief(job))})
         categories = [{"name": str(c.get("name", "")), "items": [str(i) for i in (c.get("items") or [])]}
                       for c in (proposal.get("categories") or []) if isinstance(c, dict) and c.get("items")]
@@ -786,7 +814,7 @@ class Workflow:
                     if not fact_check(e["proposed"], [profile, e["original"], job.get("description") or ""])["blocking"]]
         self.detail(jid, "Compiling the tailored resume PDF (trimming to one page if needed)")
         resume = await build_resume(self.store, jid, [i for c in categories for i in c["items"]] or profiledoc.skills_list(profile),
-                                    categories=categories, edits=edits)
+                                    categories=categories, edits=edits, projects=projects.entries(projects.choose(proposal.get("projects"), bank), bank))
         selected = [i for c in (resume.get("categories") or categories) for i in c["items"]]
         settings = self.store.settings()
         match = None
