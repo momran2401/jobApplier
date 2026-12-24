@@ -80,6 +80,7 @@ function doPost(e) {
     authorize_(body.token);
     if (body.action === 'mail') return mail_(body);
     if (body.action === 'text') return text_(body);
+    if (body.action === 'email') return email_(body);
     const lock = LockService.getScriptLock();
     lock.waitLock(20000);
     try {
@@ -125,6 +126,26 @@ function text_(body) {
     throw new Error('Text address must be a 10-digit number at a known carrier gateway.');
   }
   MailApp.sendEmail({to: to, subject: '', body: String(body.message || '').slice(0, 300)});
+  return {sent: true};
+}
+
+/** Emails the sheet's owner about new jobs. There is no way to name another recipient. `key` stops an exact repeat. */
+function email_(body) {
+  const owner = SpreadsheetApp.getActive().getOwner();
+  const to = owner ? owner.getEmail() : '';
+  if (!to) throw new Error('Google did not say who owns this sheet, so no email was sent. The sheet must be in your own Drive, not a shared drive.');
+  const props = PropertiesService.getScriptProperties();
+  const key = String(body.key || '').slice(0, 80);
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    if (key && props.getProperty('LAST_EMAIL') === key) return {sent: true, repeat: true};
+    MailApp.sendEmail({to: to, name: 'JobApplier', subject: String(body.subject || '').replace(/\s+/g, ' ').slice(0, 150),
+      body: String(body.body || '').slice(0, 60000)});
+    if (key) props.setProperty('LAST_EMAIL', key);
+  } finally {
+    lock.releaseLock();
+  }
   return {sent: true};
 }
 

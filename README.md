@@ -49,6 +49,10 @@ keyword percentage. Open a job and choose **Apply** or **Don't apply**. Apply sa
 company's site and click **Mark as applied**. If a site blocks reading, choose **Description** and
 paste the text instead; the link is optional. A job whose page was misread also has a box for pasting the real description.
 
+**New postings** lists fresh Summer 2027 internships from the job boards of companies you track and the SimplifyJobs list, with where each date came
+from. A free screen ranks them by how well they match your profile, and your AI checks only the best few each day
+(5 unless you change it). Settings can scan every day with the app closed and email you the ones that score 4 or higher. See [the manual](docs/MANUAL.md#10-new-postings).
+
 Under **Applied**, each job has a status you can change: Waiting, Interview, Offer, Rejected or Withdrawn. The buttons above the list filter by it,
 and the tracker sheet gets the same status.
 
@@ -92,7 +96,7 @@ settings. Switch under **Settings > View**; both use the same data.
    eligibility questions). Answers are saved to your profile and reused.
 5. **Tracker** mode — **Log application** for jobs you applied to yourself; the mail icon checks your inbox
    for replies and flags what needs action.
-6. **Networking** — import your LinkedIn Connections.csv or paste profile links, research people with a source
+6. **Networking** — import your LinkedIn Connections.csv (people you know then show beside each job) or paste profile links, research people with a source
    behind every claim, and get first-message drafts (one real question, no pitch) that you review and send yourself.
 
 The full guide is in [docs/USER_GUIDE.md](docs/USER_GUIDE.md). Tests: `.venv/bin/python -m pytest -q`.

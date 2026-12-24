@@ -2,12 +2,14 @@ import {useCallback, useEffect, useRef, useState} from 'react';
 import {ArrowUpRight, Check, CircleAlert, Link2, LoaderCircle, Moon, Search, Square, Sun, X} from 'lucide-react';
 import {ago, api, date, hasToken, labels, matches, Obj, SENT, webLink} from './api';
 import {Button, Logo, OutcomeSelect} from './ui';
+import {countText, useEveryone, useful} from './screens/Connections';
+import {Fresh, useFresh, within} from './screens/Fresh';
 import {Profile} from './screens/Profile';
 import {SimpleJob, tone} from './screens/SimpleJob';
 import {SimpleSettings} from './screens/SimpleSettings';
 
 const NAV = [['jobs', 'Jobs'], ['profile', 'Profile'], ['settings', 'Settings']] as const;
-const TABS = [['decide', 'To decide'], ['saved', 'Saved'], ['applied', 'Applied']] as const;
+const TABS = [['fresh', 'New postings'], ['decide', 'To decide'], ['saved', 'Saved'], ['applied', 'Applied']] as const;
 const OUTCOME_TABS = ['all', 'waiting', 'interview', 'offer', 'rejected', 'withdrawn'];
 const EMPTY: Obj = {decide: 'Nothing to decide. Paste a job link above to score it.', saved: 'No saved jobs yet. Open a scored job and choose Apply.', applied: 'Nothing applied to yet.'};
 type How = 'one' | 'many' | 'text';
@@ -31,11 +33,12 @@ export function stageOf(j: Obj, progress?: Obj): 'decide' | 'saved' | 'applied' 
 
 export default function Simple() {
   const lastState = useRef('');
-  const [state, setState] = useState<Obj | null>(null), [screen, setScreen] = useState('jobs'), [tab, setTab] = useState<string>('decide');
+  const [state, setState] = useState<Obj | null>(null), [screen, setScreen] = useState('jobs'), [tab, setTab] = useState<string>('fresh');
   const [theme, setTheme] = useState(readTheme), [links, setLinks] = useState(''), [how, setHowState] = useState<How>(() => {try {return HOW.find(([v]) => v === localStorage.getItem('paste'))?.[0] || 'one';} catch {return 'one';}}), [post, setPost] = useState({text: '', url: '', company: '', title: ''}), [query, setQuery] = useState(''), [outcome, setOutcome] = useState('all');
   const [detail, setDetail] = useState<string | null>(null), [busy, setBusy] = useState(''), [notice, setNotice] = useState(''), [error, setError] = useState('');
   const [removing, setRemoving] = useState<{id: string, name: string}[]>([]);
-  const timers = useRef<Record<string, number>>({});
+  const [everyone, setEveryone] = useEveryone();
+  const timers = useRef<Record<string, number>>({}), moved = useRef(0);
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#13110f' : '#f4efe6');
@@ -57,6 +60,7 @@ export default function Simple() {
     catch (e: any) {setError(e.message);}
     finally {setBusy('');}
   }
+  const fresh = useFresh(state ? `${state.discover_last?.at}|${state.jobs.length}` : '');
   useEffect(() => {if (notice) {const id = setTimeout(() => setNotice(''), 5000); return () => clearTimeout(id);}}, [notice]);
   useEffect(() => {document.body.classList.toggle('modal-open', !!detail); return () => document.body.classList.remove('modal-open');}, [detail]);
   useEffect(() => {
@@ -94,7 +98,8 @@ export default function Simple() {
   });
   // Deleting is permanent on the server, so it only happens once the Undo button is gone.
   const remove = (j: Obj) => {
-    setDetail(null);
+    if (justMoved()) return;
+    advance(j);
     setRemoving(list => [...list, {id: j.id, name: j.company || 'the job'}]);
     timers.current[j.id] = window.setTimeout(async () => {
       await run('delete', () => api(`/jobs/${j.id}`, 'DELETE'));
@@ -110,8 +115,24 @@ export default function Simple() {
   const inOutcome = (j: Obj, o: string) => o === 'all' || (o === 'waiting' ? !['interview', 'offer', 'rejected', 'withdrawn'].includes(j.status) : j.status === o);
   const count = (o: string) => groups.applied.filter(j => inOutcome(j, o)).length;
   const only = outcome === 'all' || count(outcome) ? outcome : 'all';  // the last one moved out: show everything again
-  const shown = q ? jobs.filter(j => matches(j, q)) : tab === 'applied' ? groups.applied.filter(j => inOutcome(j, only)) : groups[tab];
+  const shown = q ? jobs.filter(j => matches(j, q)) : tab === 'applied' ? groups.applied.filter(j => inOutcome(j, only)) : groups[tab] || [];
   const active = jobs.find(j => j.id === detail);
+  // Deciding on one job opens the next in the list, wrapping round to any skipped earlier. Ones still being scored wait.
+  const nextUp = (j: Obj): Obj | undefined => {
+    if (stageOf(j, state.progress?.[j.id]) !== 'decide') return undefined;
+    const list = q ? shown : groups.decide, at = list.findIndex(x => x.id === j.id);
+    return [...list.slice(at + 1), ...list.slice(0, Math.max(at, 0))].find(x => stageOf(x, state.progress?.[x.id]) === 'decide' && !state.progress?.[x.id]);
+  };
+  const advance = (j: Obj) => {
+    const next = nextUp(j);
+    if (next) moved.current = Date.now();
+    setDetail(open => open === j.id ? next?.id || null : open);  // closed meanwhile: leave it closed
+  };
+  const justMoved = () => Date.now() - moved.current < 400;  // the second half of a double click is not a decision on the next job
+  const keep = (j: Obj) => {
+    if (justMoved()) return;
+    run('keep', async () => {await api(`/jobs/${j.id}/keep`, 'POST'); advance(j);}, `${j.company || 'The job'} is under Saved.`);
+  };
   const companyOf = (j: Obj) => (state.companies || []).find((c: Obj) => c.id === j.company_id);
 
   return <div className="app simple">
@@ -163,18 +184,18 @@ export default function Simple() {
 
         <section className="board">
           <div className="rule-head">
-            <div className="filters" role="tablist">{TABS.map(([id, title]) => <button key={id} role="tab" aria-selected={!q && tab === id} className={!q && tab === id ? 'on' : ''} onClick={() => {setTab(id); setQuery('');}}>{title} <em>{groups[id].length}</em></button>)}</div>
+            <div className="filters" role="tablist">{TABS.map(([id, title]) => <button key={id} role="tab" aria-selected={!q && tab === id} className={!q && tab === id ? 'on' : ''} onClick={() => {setTab(id); setQuery('');}}>{title} <em>{id === 'fresh' ? (fresh.data?.jobs || []).filter((j: Obj) => j.relevant && within(j, '168')).length : groups[id].length}</em></button>)}</div>
             <label className="search"><Search size={14}/><input placeholder="Search name or #number" aria-label="Search all jobs" value={query} onChange={e => setQuery(e.target.value)}/></label>
           </div>
           {!q && tab === 'applied' && groups.applied.length > 0 && <div className="outcomes" role="group" aria-label="Filter by status">{OUTCOME_TABS.filter(o => o === 'all' || o === 'waiting' || count(o)).map(o =>
             <button type="button" key={o} className={'link-chip' + (only === o ? ' on' : '')} aria-pressed={only === o} onClick={() => setOutcome(o)}>{({all: 'All', waiting: 'Waiting'} as Obj)[o] || labels[o]} {count(o)}</button>)}</div>}
-          {shown.length === 0 ? <p className="col-empty">{q ? 'No matches.' : EMPTY[tab]}</p> : <div className="rows">{shown.map(j => {
-            const p = state.progress?.[j.id], stage = stageOf(j, p), keywords = j.package?.ats?.percent ?? j.ats?.percent;
+          {!q && tab === 'fresh' ? <Fresh fresh={fresh} companies={state.companies || []} run={run} busy={busy} added={() => setNotice('Scoring it now. It is under To decide.')} everyone={everyone} setEveryone={setEveryone}/> : shown.length === 0 ? <p className="col-empty">{q ? 'No matches.' : EMPTY[tab]}</p> : <div className="rows">{shown.map(j => {
+            const p = state.progress?.[j.id], known = useful(fresh.data?.connections?.[j.company], everyone).length, stage = stageOf(j, p), keywords = j.package?.ats?.percent ?? j.ats?.percent;
             return <div className="row" key={j.id} role="button" tabIndex={0} onClick={() => setDetail(j.id)} onKeyDown={e => {if (e.key === 'Enter' && e.target === e.currentTarget) setDetail(j.id);}}>
               {p?.operation === 'research' ? <LoaderCircle size={20} className="spin muted"/> : j.fit_score != null
                 ? <span className={'score fit-' + tone(j.fit_score)[0]} title={`Match ${j.fit_score} out of 5`}>{j.fit_score.toFixed(1)}</span> : <span className="score none" title="Not scored">–</span>}
               <span className="serif company"><Logo company={companyOf(j)} name={j.company} size={30}/><span>{j.company}<span className="job-no">#{j.number}</span></span></span>
-              <span className="row-main"><span className="title">{j.title && j.title !== 'Untitled opportunity' ? j.title : p ? 'Reading the posting' : !webLink(j.url) ? 'Pasted description' : j.url.replace(/^https?:\/\/(www\.)?/, '')}</span>
+              <span className="row-main"><span className="title">{j.title && j.title !== 'Untitled opportunity' ? j.title : p ? 'Reading the posting' : !webLink(j.url) ? 'Pasted description' : j.url.replace(/^https?:\/\/(www\.)?/, '')}{known > 0 && <span className="tag know">{countText(known)}</span>}</span>
                 <span className="sub">{p ? p.detail || p.stage : j.error && !j.fit ? <span className="amber">Couldn’t read this posting. Open to fix.</span> : j.fit?.summary || j.summary || ''}</span></span>
               <span className="row-ats">{keywords != null && <><b>{keywords}%</b> ATS</>}</span>
               <span className="row-end" onClick={e => e.stopPropagation()}>{stage === 'applied' ? SENT.includes(j.status) ? <><OutcomeSelect job={j} run={run} busy={busy}/><span className={'applied-on' + (j.action_required ? ' amber' : '')}>{j.action_required ? 'Reply needed' : `Applied ${date(j.submitted_at || j.created_at)}`}</span></>
@@ -188,12 +209,12 @@ export default function Simple() {
         </section>
       </div>}
       {screen === 'profile' && <Profile state={state} run={run} busy={busy}/>}
-      {screen === 'settings' && <SimpleSettings state={state} run={run} busy={busy}/>}
+      {screen === 'settings' && <SimpleSettings state={state} run={run} busy={busy} connectionsChanged={fresh.load}/>}
     </main>
 
     {removing.length > 0 ? <div className="toast" role="status">Deleted {removing[removing.length - 1].name}.<Button onClick={() => undo(removing[removing.length - 1].id)}>Undo</Button></div>
       : notice && <div className="toast" role="status"><Check size={16}/>{notice}<button onClick={() => setNotice('')} aria-label="Dismiss notification"><X size={14}/></button></div>}
-    {active && <SimpleJob key={active.id} job={active} stage={stageOf(active, state.progress?.[active.id])} state={state} run={run} busy={busy} error={error} close={() => setDetail(null)} remove={() => remove(active)}
-      kept={() => setTab('saved')} goProfile={() => {setDetail(null); setScreen('profile');}}/>}
+    {active && <SimpleJob key={active.id} job={active} stage={stageOf(active, state.progress?.[active.id])} state={state} run={run} busy={busy} error={error} people={fresh.data?.connections?.[active.company]} everyone={everyone} setEveryone={setEveryone} close={() => setDetail(null)} remove={() => remove(active)}
+      keep={() => keep(active)} goProfile={() => {setDetail(null); setScreen('profile');}}/>}
   </div>;
 }

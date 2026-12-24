@@ -201,11 +201,11 @@ responded before, silent so far (with the days), or mixed. Facts, not a verdict;
 busy one.
 
 **Do not apply here.** Your own list. Tick it on a company and preparation there is refused with your reason,
-and its job board is skipped by the new-postings check. Nothing adds a company to it on its own.
+and its postings are left out of the new-postings list. Nothing adds a company to it on its own.
 
 **Applying again.** When you read a posting at a company you applied to inside the cooldown window (Settings,
 default 90 days), a fit flag reminds you of the earlier application, because portals keep application history.
-The board check also skips that company's postings during the window.
+New postings there are still found, and tagged "applied recently".
 
 **Saved login** (optional): an email and password the assistant may type on that company's own sign-in page.
 It is stored in your Mac's Keychain and never sent to the model. It is typed by code, on that company's page
@@ -226,7 +226,8 @@ many people to research per run (default 5), and whether LinkedIn may be read.
   the reading.
 - **Your connections.** LinkedIn → Settings & Privacy → Data privacy → Get a copy of your data → Connections.
   Upload the `Connections.csv` (the whole archive zip works too, but only that one file is read and kept).
-  Connections at your target companies join the list, marked Connected.
+  Connections at your target companies join the list, marked Connected. A newer file is merged, never swapped in: see
+  **People you know** in section 10.
 - **Public search.** One web search per company. Search engines often block automated lookups, so an empty
   result just means nothing usable came back.
 
@@ -285,15 +286,65 @@ each mode are converting.
 
 ## 10. New postings
 
-The Dashboard's "New postings at companies you track" panel checks the public job-board feeds (Greenhouse,
-Lever, Ashby) of companies already on your Companies page, filtered by the keywords in Settings (default:
-intern, internship, co-op, new grad, early career). No AI tokens, no scraping. **Add** turns a posting into a
-job in your default mode; **Dismiss** hides it for good. Companies that run their own career site are not
-covered. **Check now** runs it; it does not poll on its own. Each check also records what the boards listed,
-and a title that comes back under a new link on a later day within 90 days is tagged **reposted**: the same set
-of title words, a different link, first seen on a different day. Two links first seen the same day are parallel
-openings, not a repost. It can be a re-opened search or an evergreen posting; it is a signal, not a verdict.
-Companies marked do-not-apply, and companies inside your re-apply cooldown, are skipped.
+In the new view, **Jobs > New postings** lists fresh Summer 2027 internships, newest day first. **New this week** is the
+default; switch to the last 24 or 48 hours, or all. Within a day, embedded, firmware, RF, avionics, hardware and
+electrical roles come first, then robotics, then software. **Score** adds a job and scores it; **Dismiss** hides it for good.
+
+Two public sources, no scraping:
+
+- The Greenhouse, Lever and Ashby boards of companies already on your list, filtered by the keywords in the classic
+  view's Settings. Keywords match whole words, so "intern" does not find "International".
+- The SimplifyJobs Summer 2027 list on GitHub: active U.S. roles in your fields, open to bachelor's students.
+
+**Dates.** Each posting shows where its date comes from. The company's own date wins (Greenhouse first published,
+Lever created, Ashby published), then the day Simplify listed it. If nobody gives a date it says Unknown, and the
+posting only appears under All.
+
+**Tags.** *applied recently*: you applied there within your cooldown (default 90 days). *U.S. Person*: open to green
+card holders. *Citizens only* and *Clearance needed*: the posting asks for it. *citizenship not checked*: the app
+could not read that posting's text (Workday and most company sites), so check it yourself. *degree not listed*: no
+source says. *reposted*: the same title came back under a new link within 90 days, which is a signal, not a verdict.
+Postings that don't fit are hidden, with a checkbox to show them and the reason. Do-not-apply companies are left out.
+
+**Daily scan.** Settings > **Scan every day** installs a macOS background job (LaunchAgent). It works with the app
+closed and only while you are logged in. It checks once an hour whether today's scan is still due, so a Mac that was
+asleep, off or offline catches up. The same from a terminal: `jobapplier scan` (now), `jobapplier scan on`,
+`jobapplier scan off`, `jobapplier scan status`. Its log is `data/logs/daily-scan.log`.
+
+**Likely fit.** A free screen, plain rules and no AI, ranks every posting High, Medium or Low and says why. It looks for
+skills that matter for your kind of role and counts only those your profile mentions; SDR, firmware or PCB design count
+more than Python. A posting that asks for citizenship, a clearance or a graduation date that isn't yours is Low. If the
+app could not read the text, it says *title only* and never goes above Medium. Tested on 126 postings the AI had scored,
+77% of its High ones had scored 4 or more, 63% of Medium and 41% of Low. So use it to sort, not to decide. Nothing is hidden.
+
+**Daily AI checks.** Your main AI then scores the best new postings, at most 5 a day (Settings, 0 to 15). It takes the last
+48 hours first, then the rest of the week (postings whose title says nothing about your skills go last), skipping Low ones and companies you applied to recently. Before spending a
+check, the app opens the posting and drops it if its text rules it out. Each check is two short AI calls and uses only
+your main AI, not the others ticked under Match score. Jobs that score 4 or higher with nothing blocking are under
+**Worth applying**. They are not added to your list until you click **Add**, which runs the full score. **Scan now** also
+uses what is left of the day's checks.
+
+**Email alerts.** Settings > **Email me new roles worth applying to**. The email comes from your own Gmail through your
+tracker sheet's script, and can only go to the sheet's owner. The first time, click **Copy the script**, paste it over the
+old one in the sheet's Extensions > Apps Script, save, and Deploy > Manage deployments > Edit > New version. Then send a
+test email. The Mac where you tick the box is the only one that alerts. An email has each job's title, company, location,
+posting date and link, nothing else. The first run only notes what is already open. After that, each job the AI scores 4
+or higher, posted in the last 48 hours, is sent once. With daily AI checks set to None, High likely fits are sent instead.
+Roles asking for citizenship or a clearance are not sent. Only the daily scan and `jobapplier scan` send emails, not **Scan now**.
+
+**People you know.** Each job shows how many of your LinkedIn connections work at that company. Click the count for names,
+titles and how old those details are. **Someone I know** keeps only jobs where you know someone. Students, interns and
+people missing from your latest file are hidden until you tick **Show students, interns and former connections**. A blank
+title counts as unknown and is shown. Names that match only in part, such as Amazon and Amazon Web Services, say which
+company the person listed.
+
+To update the list, go to Settings > **LinkedIn connections** > **Add a newer file** and choose LinkedIn's zip or
+`Connections.csv`. Files are merged by profile link: new people are added, people no longer listed are hidden, nobody is
+deleted, and notes and drafts stay. Since December 20, 2026 LinkedIn leaves companies, titles and emails out of the file, so
+the ones already saved are kept with their date. An older file only fills gaps. To fix someone, search for them there and
+click **Edit**. Later files never overwrite what you type.
+
+The classic view's "New postings at companies you track" panel shows the tracked-company part of the same list.
 
 ## 11. Sync between your Macs
 
@@ -360,7 +411,8 @@ The `data/` folder is in `.gitignore`. Nothing personal is ever committed.
 ## 14. The rules it follows
 
 - Nothing is submitted without your approval, except in Autonomous mode, and then only under its guardrails.
-- Nothing is sent: no messages, no emails, no connection requests. Drafts are for you to send.
+- Nothing is sent to other people: no messages, no emails, no connection requests. Drafts are for you to send. The only
+  message it sends is the job alert to your own email, if you turn it on.
 - It never invents facts. Unknown answers are handed to you. Generated text is fact-checked against your
   sources before it is used, and checked for machine-sounding writing.
 - Scores and signals (fit, reposts, an employer's silence) inform; they never decide. Your do-not-apply list is

@@ -1,4 +1,5 @@
 import hashlib
+import html
 import json
 import os
 import re
@@ -49,6 +50,7 @@ DEFAULT_SETTINGS = {
     "autonomous_daily_cap": 10, "autonomous_delay_minutes": 5,
     "sync_enabled": False, "sync_folder": "", "sync_minutes": 1,
     "discover_keywords": "intern, internship, co-op, new grad, early career",
+    "scan_hour": 8, "alert_machine": "", "daily_scores": 5,  # daily scan: from this hour on, the one Mac that emails alerts, new jobs the AI checks a day
     "monitor_minutes": 0, "text_phone": "", "text_gateway": "tmomail.net", "text_kinds": ["interview", "action_required", "offer"],
     "quiet_from": 22, "quiet_to": 8,
     "ui_view": "new", "fast_mode": False, "backup_ai": "", "score_with": ["codex", "claude", "gemini"], "fit_enabled": True, "fit_threshold": 3.5, "reapply_cooldown_days": 90, "followups_enabled": True,
@@ -82,6 +84,7 @@ class Store:
                 self.set("profile_meta", {**self.get("profile_meta", {}), "verified": True})
 
         self.number_jobs()
+        self.unescape_jobs()
 
     # ---- master profile document ----
     @property
@@ -293,6 +296,17 @@ class Store:
             c.execute("INSERT OR REPLACE INTO kv VALUES (?,?)", (key, json.dumps(value)))
             c.execute("INSERT OR REPLACE INTO kv_times VALUES (?,?)", (key, at or now()))
 
+    def modify(self, key, default, change):
+        """Read, change and write one kv value as a single step, so the app and the daily scan (a separate process)
+        cannot overwrite each other. `change` gets the current value and returns the new one."""
+        with self.connection() as c:
+            c.execute("BEGIN IMMEDIATE")
+            row = c.execute("SELECT value FROM kv WHERE key=?", (key,)).fetchone()
+            value = change(json.loads(row[0]) if row else default)
+            c.execute("INSERT OR REPLACE INTO kv VALUES (?,?)", (key, json.dumps(value)))
+            c.execute("INSERT OR REPLACE INTO kv_times VALUES (?,?)", (key, now()))
+        return value
+
     def kv_items(self):
         with self.connection() as c:
             rows = c.execute("SELECT key, value FROM kv").fetchall()
@@ -405,6 +419,16 @@ class Store:
                 job.update(number=self._next_number(c), number_claim=[times, now()])
                 seen.add(job["number"])
                 c.execute("UPDATE jobs SET data=? WHERE id=?", (json.dumps(job), job["id"]))
+
+    def unescape_jobs(self):
+        """Jobs read before titles were unescaped still say "R&amp;D". Only the wording shown changes, so nothing is
+        invalidated and no edit time moves."""
+        with self.connection() as c:
+            for row in c.execute("SELECT id, data FROM jobs WHERE data LIKE '%&%;%'").fetchall():
+                job = json.loads(row["data"])
+                fixed = {k: html.unescape(job[k]) for k in ("title", "company", "location") if isinstance(job.get(k), str)}
+                if any(job[k] != v for k, v in fixed.items()):
+                    c.execute("UPDATE jobs SET data=? WHERE id=?", (json.dumps({**job, **fixed}), row["id"]))
 
     def keep_number(self, jid, kept):
         with self.connection() as c:

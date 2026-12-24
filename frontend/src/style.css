@@ -389,6 +389,7 @@ pre.tex { max-height: 320px; }
 .alert { display: flex; align-items: center; gap: 12px; margin-top: 20px; padding: 11px 14px; border-radius: 12px; color: var(--alert-text); background: color-mix(in oklab, var(--red) 8%, transparent); border: 1px solid color-mix(in oklab, var(--red) 40%, transparent); }
 .alert span { flex: 1; }
 .toast { position: fixed; right: 24px; bottom: 24px; z-index: 80; display: flex; align-items: center; gap: 10px; padding: 11px 12px 11px 14px; border-radius: 99px; background: var(--raised); border: 1px solid var(--line-2); color: var(--text); box-shadow: 0 16px 40px rgba(var(--shadow), .18); }
+.modal-open .toast { bottom: 84px; } /* clear of the open job's buttons */
 .toast > svg { color: var(--green); }
 .overlay { position: fixed; inset: 0; z-index: 60; display: flex; align-items: flex-start; justify-content: center; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; padding: 20px; background: var(--scrim); }
 .modal { position: relative; width: min(560px, 100%); margin: auto; padding: 28px; border-radius: 20px; background: var(--surface); border: 1px solid var(--line-2); box-shadow: 0 30px 80px rgba(var(--shadow), .22); }
@@ -675,3 +676,42 @@ select.outcome option { color: var(--text); }
   .verdict { grid-template-columns: 1fr; justify-items: start; gap: 10px; }
   .verdict-num { justify-items: start; }
 }
+
+/* new postings (simple view) */
+.fresh-bar { align-items: center; }
+.fresh-filter { flex: 1; min-width: 170px; padding: 7px 12px; border-radius: 99px; font-size: 13px; }
+.fresh-note { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 18px; padding: 8px 0 2px; }
+.fresh-note .check { margin: 0; font-size: inherit; }
+.fresh-day { margin: 22px 0 0; font: 500 12px var(--mono); color: var(--muted); }
+.simple .rows.fresh .row { grid-template-columns: 210px minmax(0, 1fr) 92px 150px; cursor: default; }
+.simple .rows.fresh a.title { color: inherit; text-decoration: none; }
+.simple .rows.fresh a.title:hover { text-decoration: underline; }
+.fresh-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.fresh-picks { align-items: center; margin-top: 8px; }
+.fresh-fit { display: block; margin-top: 6px; font-size: 12.5px; color: var(--muted); }
+.fit-level { font-weight: 600; color: var(--text); }
+.fit-level.high { color: var(--green); }
+.fit-level.low { color: var(--muted); }
+.fresh-tags .tag { margin: 0; }
+.fresh-tags .tag.key { color: var(--blue); }
+.fresh-tags .tag.faint { opacity: .75; }
+.fresh-date b { display: block; font-weight: 500; font-size: 13px; }
+.fresh-date small { color: var(--muted); font-size: 11.5px; }
+.fresh-more { margin: 18px auto; }
+@media (max-width: 980px) {
+  .simple .rows.fresh .row { grid-template-columns: minmax(0, 1fr) auto; }
+  .simple .rows.fresh .row .company, .simple .rows.fresh .row-main { grid-column: 1; }
+  .simple .rows.fresh .fresh-date { grid-column: 2; grid-row: 1; }
+  .simple .rows.fresh .row-actions { grid-column: 2; grid-row: 2; }
+}
+
+/* people you know at a company */
+.tag.know { color: var(--green); background: none; white-space: nowrap; }
+button.tag.know { cursor: pointer; }
+button.tag.know:hover { border-color: var(--green); }
+.people-list { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 7px; font-size: 13px; }
+.fresh-tags .people-list { flex-basis: 100%; }
+.people-list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
+.people-list small { font-size: 11.5px; }
+.person-edit { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; flex: 1; }
+.person-edit input { flex: 1; min-width: 130px; padding: 6px 10px; font-size: 13px; }

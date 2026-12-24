@@ -24,7 +24,8 @@ MAGIC = b"JAS1"
 FORMAT = 1
 DEFAULT_FOLDER = "~/Library/Mobile Documents/com~apple~CloudDocs/JobApplier Sync"
 # kv keys that describe this machine only, or that the sync itself maintains.
-LOCAL_KV = {"last_inference", "ai_problems", "usage", "sync_state", "tombstones", "kv_times", "profile_meta", "company_map"}  # profile_meta travels with the profile text
+LOCAL_KV = {"last_inference", "ai_problems", "usage", "sync_state", "tombstones", "kv_times", "profile_meta", "company_map",  # profile_meta travels with the profile text
+            "simplify_jobs", "scan_state", "alerts", "first_pass"}  # each Mac reads the public feed itself; only one of them alerts
 FILE_DIRS = ("documents", "artifacts", "logos")
 LOCAL_EVENTS = ("Synced ", "Backed up the workspace")  # about this Mac's sync, not about your search
 MAX_FILE = 25 * 1024 * 1024

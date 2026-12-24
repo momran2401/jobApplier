@@ -2,6 +2,7 @@
 # Start JobApplier, installing the project-local prerequisites on first run.
 #   jobapplier          start (or reuse a running server) and open the dashboard
 #   jobapplier stop     stop the running server
+#   jobapplier scan     look for new postings now; scan on | off | status controls the daily scan
 set -e
 
 SCRIPT="${0:A}"
@@ -34,6 +35,12 @@ if [[ "${1:-}" == "stop" ]]; then
     echo "JobApplier is not running."
   fi
   exit 0
+fi
+
+if [[ "${1:-}" == "scan" ]]; then
+  [[ -x .venv/bin/python ]] || die "Start jobapplier once first, so it can install what it needs."
+  shift
+  exec .venv/bin/python -m jobapplier.scan "$@"
 fi
 
 if running; then

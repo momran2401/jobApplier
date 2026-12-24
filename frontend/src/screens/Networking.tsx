@@ -1,7 +1,8 @@
 import {useState} from 'react';
-import {Check, Copy, Download, ExternalLink, FileUp, Link2, Play, Search, Trash2, X} from 'lucide-react';
+import {Check, Copy, Download, ExternalLink, Link2, Play, Search, Trash2, X} from 'lucide-react';
 import {api, Obj, PanelProps} from '../api';
 import {Button, Empty, PageHead, Panel, Progress} from '../ui';
+import {ConnectionsUpload} from './Connections';
 
 const RESEARCH: Obj = {pending: 'Pending', ready: 'Ready', needs_review: 'Needs review', unavailable: 'Unavailable'};
 const DRAFT: Obj = {none: 'No draft', drafted: 'Drafted', needs_review: 'Draft needs review', reviewed: 'Reviewed', closed: 'Closed'};
@@ -56,9 +57,7 @@ export function Networking({state, run, busy}: PanelProps) {
           <h3>Your connections</h3>
           <p className="small muted">{n.connections ? `${n.connections.count.toLocaleString()} connections imported ${new Date(n.connections.imported_at).toLocaleDateString()}. Those at your target companies are on the list.`
             : 'LinkedIn → Settings & Privacy → Data privacy → Get a copy of your data → Connections. It arrives by email in minutes to hours. Upload only Connections.csv (a whole archive is accepted, but only that file is read).'}</p>
-          <label className="btn file-btn"><FileUp size={14}/>{n.connections ? 'Replace Connections.csv' : 'Upload Connections.csv'}<input type="file" accept=".csv,.zip" disabled={!!busy} onChange={e => {
-            const file = e.target.files?.[0]; e.target.value = '';
-            if (file) {const f = new FormData(); f.append('file', file); run('connections', async () => {const r = await api('/networking/connections', 'POST', f); return r;}, 'Connections imported.');}}}/></label>
+          <ConnectionsUpload run={run} busy={busy} has={!!n.connections}/>
         </div>
         <div className="source">
           <h3>People you found</h3>

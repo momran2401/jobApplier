@@ -56,10 +56,10 @@ The Dashboard's **Questions** panel collects everything the assistant needs from
 - **Posting status**: Read job uses the page's own structured data (schema.org JobPosting) for title, company,
   location and deadline when the site publishes it, and marks a posting *closed* (404, or "no longer accepting
   applications") or *expired* (past its stated validThrough). Autonomous mode will not apply to those.
-- **New postings**: the Dashboard's "New postings at companies you track" panel checks the public Greenhouse,
+- **New postings**: the new view's **New postings** tab lists fresh roles from the Simplify Summer 2027 list and the public Greenhouse,
   Lever and Ashby feeds of companies already on your Companies page, filtered by the keywords in Settings
-  (default: intern, internship, co-op, new grad, early career). No AI tokens, no scraping; **Add** or
-  **Dismiss** each one. In Tracker mode a "How it's going" tile shows applied, replies, interviews, offers,
+  (default: intern, internship, co-op, new grad, early career). No AI tokens, no scraping; **Score** or
+  **Dismiss** each one. A free screen ranks them, the AI checks the best few a day, and a daily scan and email alerts are in Settings (see the manual, section 10). In Tracker mode a "How it's going" tile shows applied, replies, interviews, offers,
   rejections, and how referrals and each mode are doing.
 
 ## Match score
@@ -114,7 +114,8 @@ never connects or follows anyone, and never schedules follow-ups.
    how many people to research per run (default 5), and whether LinkedIn may be read.
 2. **Sources**: upload your LinkedIn **Connections.csv** (Settings & Privacy → Data privacy → Get a copy of your
    data → Connections; a whole archive is accepted, but only that one file is read and kept). Connections at
-   your target companies join the list. Paste profile links of people you found yourself, or run one public web
+   your target companies join the list. A newer file is merged into the saved one, so companies and titles LinkedIn no
+   longer exports are kept. The new view shows these people beside each job. Paste profile links of people you found yourself, or run one public web
    search per company (search engines often block automated lookups; an empty result just means nothing
    usable came back).
 3. **Research** reads sources for people already on the list, at most 5 per run and 30 LinkedIn pages a day,

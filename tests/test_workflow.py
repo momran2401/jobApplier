@@ -702,7 +702,7 @@ def test_connections_csv_import_matches_target_companies_and_keeps_ids(store):
         z.writestr("Basic_LinkedInDataExport/messages.csv", "private")
     assert [r["name"] for r in parse_connections(archive.getvalue())] == ["Ana Lopez", "Bo Chen"]  # only Connections.csv is read
     result = n.import_connections(CONNECTIONS_CSV.encode())
-    assert result == {"count": 2, "matched": 1}
+    assert result["count"] == 2 and result["new"] == 2 and result["matched"] == 1
     people = store.people()
     assert len(people) == 1 and people[0]["id"] == "person-001" and people[0]["connected"] and people[0]["profile_url"] == "https://www.linkedin.com/in/ana-lopez"
     assert "private" not in str(store.get("connections"))
@@ -1047,7 +1047,17 @@ def test_job_posting_json_ld_and_closed_detection():
     assert p["title"] == "EE Intern" and p["company"] == "Acme" and p["location"] == "Austin, TX" and p["valid_through"] == "2026-12-31"
     assert "firmware" in p["description"] and "C++" in p["description"]
     assert job_posting(BeautifulSoup("<html><body>plain</body></html>", "html.parser")) is None
+    escaped = job_posting(BeautifulSoup(html.replace("EE Intern", "R&amp;D Intern").replace("Acme", "Black &amp; Veatch"), "html.parser"))
+    assert escaped["title"] == "R&D Intern" and escaped["company"] == "Black & Veatch"
     assert CLOSED_TEXT.search("Sorry, this job is no longer available.") and not CLOSED_TEXT.search("Apply now")
+
+
+def test_saved_titles_are_unescaped_once_without_touching_anything_else(tmp_path):
+    from jobapplier.store import Store
+    first = Store(tmp_path)
+    job, _ = first.add_job("https://boards.greenhouse.io/acme/jobs/1")
+    before = first.update(job["id"], {"title": "Intern - R&amp;D", "company": "AT&T", "description": "R&amp;D"})
+    assert Store(tmp_path).job(job["id"]) == {**before, "title": "Intern - R&D"}
 
 
 @pytest.mark.asyncio
