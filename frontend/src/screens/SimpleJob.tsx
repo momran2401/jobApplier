@@ -9,10 +9,10 @@ import {Reconnect} from './SimpleSettings';
 /** Colour and wording of a 1 to 5 score. It informs; you decide. */
 export const tone = (score: number) => score >= 4 ? ['apply', 'Strong match'] : score >= 3 ? ['consider', 'Partial match'] : ['skip', 'Weak match'];
 
-type Props = PanelProps & {job: Obj, stage: 'decide' | 'saved' | 'applied', error: string, people?: Obj[], everyone: boolean, setEveryone: (v: boolean) => void, close: () => void, remove: () => void, kept: () => void, goProfile: () => void};
+type Props = PanelProps & {job: Obj, stage: 'decide' | 'saved' | 'applied', error: string, people?: Obj[], everyone: boolean, setEveryone: (v: boolean) => void, close: () => void, remove: () => void, keep: () => void, goProfile: () => void};
 
 /** One job in the simple view: the score and a yes or no, then the resume and letter once it is a yes. */
-export function SimpleJob({job, stage, state, run, busy, error, people, everyone, setEveryone, close, remove, kept, goProfile}: Props) {
+export function SimpleJob({job, stage, state, run, busy, error, people, everyone, setEveryone, close, remove, keep, goProfile}: Props) {
   const [copied, setCopied] = useState('');
   const progress = state.progress?.[job.id], working = !!progress, p = job.package, f = job.fit;
   const company = (state.companies || []).find((c: Obj) => c.id === job.company_id);
@@ -70,7 +70,7 @@ export function SimpleJob({job, stage, state, run, busy, error, people, everyone
         {stage === 'decide' ? <>
           <Button disabled={working} title={working ? 'Wait until the posting is read' : undefined} onClick={remove}><Trash2 size={14}/>Don’t apply</Button>
           <div className="row-actions">{webLink(job.url) && <a className="btn" href={job.url} target="_blank" rel="noreferrer">Open posting <ExternalLink size={13}/></a>}
-            <Button primary disabled={working || !!busy} onClick={() => run('keep', async () => {await api(`/jobs/${job.id}/keep`, 'POST'); kept();})}><Check size={15}/>Apply</Button></div></>
+            <Button primary disabled={working || !!busy} onClick={keep}><Check size={15}/>Apply</Button></div></>
         : stage === 'saved' ? <>
           <Button disabled={working} onClick={remove}><Trash2 size={14}/>Delete</Button>
           <div className="row-actions">{webLink(job.application_url || job.url) && <a className="btn" href={job.application_url || job.url} target="_blank" rel="noreferrer">Open posting <ExternalLink size={13}/></a>}

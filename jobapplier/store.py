@@ -1,4 +1,5 @@
 import hashlib
+import html
 import json
 import os
 import re
@@ -83,6 +84,7 @@ class Store:
                 self.set("profile_meta", {**self.get("profile_meta", {}), "verified": True})
 
         self.number_jobs()
+        self.unescape_jobs()
 
     # ---- master profile document ----
     @property
@@ -417,6 +419,16 @@ class Store:
                 job.update(number=self._next_number(c), number_claim=[times, now()])
                 seen.add(job["number"])
                 c.execute("UPDATE jobs SET data=? WHERE id=?", (json.dumps(job), job["id"]))
+
+    def unescape_jobs(self):
+        """Jobs read before titles were unescaped still say "R&amp;D". Only the wording shown changes, so nothing is
+        invalidated and no edit time moves."""
+        with self.connection() as c:
+            for row in c.execute("SELECT id, data FROM jobs WHERE data LIKE '%&%;%'").fetchall():
+                job = json.loads(row["data"])
+                fixed = {k: html.unescape(job[k]) for k in ("title", "company", "location") if isinstance(job.get(k), str)}
+                if any(job[k] != v for k, v in fixed.items()):
+                    c.execute("UPDATE jobs SET data=? WHERE id=?", (json.dumps({**job, **fixed}), row["id"]))
 
     def keep_number(self, jid, kept):
         with self.connection() as c:

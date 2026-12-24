@@ -38,7 +38,7 @@ export default function Simple() {
   const [detail, setDetail] = useState<string | null>(null), [busy, setBusy] = useState(''), [notice, setNotice] = useState(''), [error, setError] = useState('');
   const [removing, setRemoving] = useState<{id: string, name: string}[]>([]);
   const [everyone, setEveryone] = useEveryone();
-  const timers = useRef<Record<string, number>>({});
+  const timers = useRef<Record<string, number>>({}), moved = useRef(0);
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#13110f' : '#f4efe6');
@@ -98,7 +98,8 @@ export default function Simple() {
   });
   // Deleting is permanent on the server, so it only happens once the Undo button is gone.
   const remove = (j: Obj) => {
-    setDetail(null);
+    if (justMoved()) return;
+    advance(j);
     setRemoving(list => [...list, {id: j.id, name: j.company || 'the job'}]);
     timers.current[j.id] = window.setTimeout(async () => {
       await run('delete', () => api(`/jobs/${j.id}`, 'DELETE'));
@@ -116,6 +117,22 @@ export default function Simple() {
   const only = outcome === 'all' || count(outcome) ? outcome : 'all';  // the last one moved out: show everything again
   const shown = q ? jobs.filter(j => matches(j, q)) : tab === 'applied' ? groups.applied.filter(j => inOutcome(j, only)) : groups[tab] || [];
   const active = jobs.find(j => j.id === detail);
+  // Deciding on one job opens the next in the list, wrapping round to any skipped earlier. Ones still being scored wait.
+  const nextUp = (j: Obj): Obj | undefined => {
+    if (stageOf(j, state.progress?.[j.id]) !== 'decide') return undefined;
+    const list = q ? shown : groups.decide, at = list.findIndex(x => x.id === j.id);
+    return [...list.slice(at + 1), ...list.slice(0, Math.max(at, 0))].find(x => stageOf(x, state.progress?.[x.id]) === 'decide' && !state.progress?.[x.id]);
+  };
+  const advance = (j: Obj) => {
+    const next = nextUp(j);
+    if (next) moved.current = Date.now();
+    setDetail(open => open === j.id ? next?.id || null : open);  // closed meanwhile: leave it closed
+  };
+  const justMoved = () => Date.now() - moved.current < 400;  // the second half of a double click is not a decision on the next job
+  const keep = (j: Obj) => {
+    if (justMoved()) return;
+    run('keep', async () => {await api(`/jobs/${j.id}/keep`, 'POST'); advance(j);}, `${j.company || 'The job'} is under Saved.`);
+  };
   const companyOf = (j: Obj) => (state.companies || []).find((c: Obj) => c.id === j.company_id);
 
   return <div className="app simple">
@@ -198,6 +215,6 @@ export default function Simple() {
     {removing.length > 0 ? <div className="toast" role="status">Deleted {removing[removing.length - 1].name}.<Button onClick={() => undo(removing[removing.length - 1].id)}>Undo</Button></div>
       : notice && <div className="toast" role="status"><Check size={16}/>{notice}<button onClick={() => setNotice('')} aria-label="Dismiss notification"><X size={14}/></button></div>}
     {active && <SimpleJob key={active.id} job={active} stage={stageOf(active, state.progress?.[active.id])} state={state} run={run} busy={busy} error={error} people={fresh.data?.connections?.[active.company]} everyone={everyone} setEveryone={setEveryone} close={() => setDetail(null)} remove={() => remove(active)}
-      kept={() => setTab('saved')} goProfile={() => {setDetail(null); setScreen('profile');}}/>}
+      keep={() => keep(active)} goProfile={() => {setDetail(null); setScreen('profile');}}/>}
   </div>;
 }

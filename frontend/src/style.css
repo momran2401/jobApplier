@@ -389,6 +389,7 @@ pre.tex { max-height: 320px; }
 .alert { display: flex; align-items: center; gap: 12px; margin-top: 20px; padding: 11px 14px; border-radius: 12px; color: var(--alert-text); background: color-mix(in oklab, var(--red) 8%, transparent); border: 1px solid color-mix(in oklab, var(--red) 40%, transparent); }
 .alert span { flex: 1; }
 .toast { position: fixed; right: 24px; bottom: 24px; z-index: 80; display: flex; align-items: center; gap: 10px; padding: 11px 12px 11px 14px; border-radius: 99px; background: var(--raised); border: 1px solid var(--line-2); color: var(--text); box-shadow: 0 16px 40px rgba(var(--shadow), .18); }
+.modal-open .toast { bottom: 84px; } /* clear of the open job's buttons */
 .toast > svg { color: var(--green); }
 .overlay { position: fixed; inset: 0; z-index: 60; display: flex; align-items: flex-start; justify-content: center; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; padding: 20px; background: var(--scrim); }
 .modal { position: relative; width: min(560px, 100%); margin: auto; padding: 28px; border-radius: 20px; background: var(--surface); border: 1px solid var(--line-2); box-shadow: 0 30px 80px rgba(var(--shadow), .22); }

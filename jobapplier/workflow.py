@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import html
 import json
 import re
 from datetime import date
@@ -50,8 +51,9 @@ def job_posting(soup):
                     loc = loc[0] if loc else {}
                 addr = (loc.get("address") or {}) if isinstance(loc, dict) else {}
                 place = ", ".join(x for x in (addr.get("addressLocality"), addr.get("addressRegion"), addr.get("addressCountry")) if isinstance(x, str) and x) if isinstance(addr, dict) else str(addr)
-                return {"title": str(item.get("title") or ""), "company": str(org.get("name") or "") if isinstance(org, dict) else str(org),
-                        "location": place, "date_posted": str(item.get("datePosted") or "")[:10], "valid_through": str(item.get("validThrough") or "")[:10],
+                # Some sites escape these for HTML even inside JSON, so "R&D" arrives as "R&amp;D".
+                return {"title": html.unescape(str(item.get("title") or "")), "company": html.unescape(str(org.get("name") or "") if isinstance(org, dict) else str(org)),
+                        "location": html.unescape(place), "date_posted": str(item.get("datePosted") or "")[:10], "valid_through": str(item.get("validThrough") or "")[:10],
                         "description": BeautifulSoup(str(item.get("description") or ""), "html.parser").get_text("\n", strip=True)[:40000]}
     return None
 
