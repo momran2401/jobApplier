@@ -1,6 +1,7 @@
 import {useEffect, useState} from 'react';
 import {ago, api, Obj, PanelProps} from '../api';
 import {Button, PageHead, Panel} from '../ui';
+import {ConnectionsPanel} from './Connections';
 
 /** Switches between the new and the classic view. Same data in both, so nothing is lost either way. */
 export function ViewSwitch({view, run, busy}: {view: 'new' | 'classic', run: PanelProps['run'], busy: string}) {
@@ -70,7 +71,7 @@ function DailyScan({state, run, busy}: PanelProps) {
   </Panel>;
 }
 
-export function SimpleSettings({state, run, busy}: PanelProps) {
+export function SimpleSettings({state, run, busy, connectionsChanged}: PanelProps & {connectionsChanged?: () => void}) {
   const s = state.settings;
   const save = (changes: Record<string, unknown>) => run('settings', () => api('/settings', 'PUT', changes), 'Saved.');
   const isClaude = s.provider === 'claude' || s.provider === 'anthropic';
@@ -80,6 +81,7 @@ export function SimpleSettings({state, run, busy}: PanelProps) {
     <PageHead title="Settings"/>
     <ViewSwitch view="new" run={run} busy={busy}/>
     <DailyScan state={state} run={run} busy={busy}/>
+    <ConnectionsPanel state={state} run={async (...a) => {const r = await run(...a); connectionsChanged?.(); return r;}} busy={busy}/>
     <Panel title="AI connection" sub="Used to read postings, score them and write your resume and letters.">
       <div className="form-grid">
         <label className="field">AI<select disabled={!!busy} value={s.provider} onChange={e => save({provider: e.target.value, model: defaultModel(e.target.value, s.fallback_model), ...(e.target.value === s.backup_ai ? {backup_ai: ''} : {})})}>

@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import alerts, firstpass, followups, logos, projects, scan
+from . import alerts, connections, firstpass, followups, logos, projects, scan
 from . import profile as profiledoc
 from .ai import (
     HOSTED,
@@ -893,6 +893,16 @@ def create_app(data_dir=None):
             raise ValueError("That file is too large to be Connections.csv.")
         return networking.import_connections(data)
 
+    @app.get("/api/connections")
+    async def connections_list(q: str = "", unknown: bool = False):
+        """Your saved connections, to look someone up or fill in where they work."""
+        return {**connections.search(store, q[:120], unknown), "info": networking.connections_info()}
+
+    @app.patch("/api/connections")
+    async def connections_edit(request: Request):
+        body = await request.json()
+        return connections.edit(store, str(body.get("url", "")), str(body.get("company", "")), str(body.get("position", "")))
+
     @app.post("/api/networking/people")
     async def networking_add(request: Request):
         body = await request.json()
@@ -982,7 +992,9 @@ def create_app(data_dir=None):
     @app.get("/api/fresh")
     async def fresh():
         """The new-postings list of the simple view. Its own route: too long for the state that is polled every second."""
-        return {"jobs": fresh_jobs(store), "last": store.get("discover_last"), "ai": {**firstpass.status(store), "running": bool(checks and not checks[0].done())}}
+        jobs = fresh_jobs(store)
+        names = {j["company"] for j in [*jobs, *store.jobs()] if j.get("company")}
+        return {"jobs": jobs, "connections": connections.by_company(store, names), "last": store.get("discover_last"), "ai": {**firstpass.status(store), "running": bool(checks and not checks[0].done())}}
 
     @app.post("/api/discover/dismiss")
     async def discover_dismiss(request: Request):

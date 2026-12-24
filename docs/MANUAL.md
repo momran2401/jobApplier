@@ -226,7 +226,8 @@ many people to research per run (default 5), and whether LinkedIn may be read.
   the reading.
 - **Your connections.** LinkedIn → Settings & Privacy → Data privacy → Get a copy of your data → Connections.
   Upload the `Connections.csv` (the whole archive zip works too, but only that one file is read and kept).
-  Connections at your target companies join the list, marked Connected.
+  Connections at your target companies join the list, marked Connected. A newer file is merged, never swapped in: see
+  **People you know** in section 10.
 - **Public search.** One web search per company. Search engines often block automated lookups, so an empty
   result just means nothing usable came back.
 
@@ -330,6 +331,18 @@ test email. The Mac where you tick the box is the only one that alerts. An email
 posting date and link, nothing else. The first run only notes what is already open. After that, each job the AI scores 4
 or higher, posted in the last 48 hours, is sent once. With daily AI checks set to None, High likely fits are sent instead.
 Roles asking for citizenship or a clearance are not sent. Only the daily scan and `jobapplier scan` send emails, not **Scan now**.
+
+**People you know.** Each job shows how many of your LinkedIn connections work at that company. Click the count for names,
+titles and how old those details are. **Someone I know** keeps only jobs where you know someone. Students, interns and
+people missing from your latest file are hidden until you tick **Show students, interns and former connections**. A blank
+title counts as unknown and is shown. Names that match only in part, such as Amazon and Amazon Web Services, say which
+company the person listed.
+
+To update the list, go to Settings > **LinkedIn connections** > **Add a newer file** and choose LinkedIn's zip or
+`Connections.csv`. Files are merged by profile link: new people are added, people no longer listed are hidden, nobody is
+deleted, and notes and drafts stay. Since December 20, 2026 LinkedIn leaves companies, titles and emails out of the file, so
+the ones already saved are kept with their date. An older file only fills gaps. To fix someone, search for them there and
+click **Edit**. Later files never overwrite what you type.
 
 The classic view's "New postings at companies you track" panel shows the tracked-company part of the same list.
 

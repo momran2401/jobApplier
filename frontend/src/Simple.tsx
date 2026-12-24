@@ -2,6 +2,7 @@ import {useCallback, useEffect, useRef, useState} from 'react';
 import {ArrowUpRight, Check, CircleAlert, Link2, LoaderCircle, Moon, Search, Square, Sun, X} from 'lucide-react';
 import {ago, api, date, hasToken, labels, matches, Obj, SENT, webLink} from './api';
 import {Button, Logo, OutcomeSelect} from './ui';
+import {countText, useEveryone, useful} from './screens/Connections';
 import {Fresh, useFresh, within} from './screens/Fresh';
 import {Profile} from './screens/Profile';
 import {SimpleJob, tone} from './screens/SimpleJob';
@@ -36,6 +37,7 @@ export default function Simple() {
   const [theme, setTheme] = useState(readTheme), [links, setLinks] = useState(''), [how, setHowState] = useState<How>(() => {try {return HOW.find(([v]) => v === localStorage.getItem('paste'))?.[0] || 'one';} catch {return 'one';}}), [post, setPost] = useState({text: '', url: '', company: '', title: ''}), [query, setQuery] = useState(''), [outcome, setOutcome] = useState('all');
   const [detail, setDetail] = useState<string | null>(null), [busy, setBusy] = useState(''), [notice, setNotice] = useState(''), [error, setError] = useState('');
   const [removing, setRemoving] = useState<{id: string, name: string}[]>([]);
+  const [everyone, setEveryone] = useEveryone();
   const timers = useRef<Record<string, number>>({});
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -170,13 +172,13 @@ export default function Simple() {
           </div>
           {!q && tab === 'applied' && groups.applied.length > 0 && <div className="outcomes" role="group" aria-label="Filter by status">{OUTCOME_TABS.filter(o => o === 'all' || o === 'waiting' || count(o)).map(o =>
             <button type="button" key={o} className={'link-chip' + (only === o ? ' on' : '')} aria-pressed={only === o} onClick={() => setOutcome(o)}>{({all: 'All', waiting: 'Waiting'} as Obj)[o] || labels[o]} {count(o)}</button>)}</div>}
-          {!q && tab === 'fresh' ? <Fresh fresh={fresh} companies={state.companies || []} run={run} busy={busy} added={() => setNotice('Scoring it now. It is under To decide.')}/> : shown.length === 0 ? <p className="col-empty">{q ? 'No matches.' : EMPTY[tab]}</p> : <div className="rows">{shown.map(j => {
-            const p = state.progress?.[j.id], stage = stageOf(j, p), keywords = j.package?.ats?.percent ?? j.ats?.percent;
+          {!q && tab === 'fresh' ? <Fresh fresh={fresh} companies={state.companies || []} run={run} busy={busy} added={() => setNotice('Scoring it now. It is under To decide.')} everyone={everyone} setEveryone={setEveryone}/> : shown.length === 0 ? <p className="col-empty">{q ? 'No matches.' : EMPTY[tab]}</p> : <div className="rows">{shown.map(j => {
+            const p = state.progress?.[j.id], known = useful(fresh.data?.connections?.[j.company], everyone).length, stage = stageOf(j, p), keywords = j.package?.ats?.percent ?? j.ats?.percent;
             return <div className="row" key={j.id} role="button" tabIndex={0} onClick={() => setDetail(j.id)} onKeyDown={e => {if (e.key === 'Enter' && e.target === e.currentTarget) setDetail(j.id);}}>
               {p?.operation === 'research' ? <LoaderCircle size={20} className="spin muted"/> : j.fit_score != null
                 ? <span className={'score fit-' + tone(j.fit_score)[0]} title={`Match ${j.fit_score} out of 5`}>{j.fit_score.toFixed(1)}</span> : <span className="score none" title="Not scored">–</span>}
               <span className="serif company"><Logo company={companyOf(j)} name={j.company} size={30}/><span>{j.company}<span className="job-no">#{j.number}</span></span></span>
-              <span className="row-main"><span className="title">{j.title && j.title !== 'Untitled opportunity' ? j.title : p ? 'Reading the posting' : !webLink(j.url) ? 'Pasted description' : j.url.replace(/^https?:\/\/(www\.)?/, '')}</span>
+              <span className="row-main"><span className="title">{j.title && j.title !== 'Untitled opportunity' ? j.title : p ? 'Reading the posting' : !webLink(j.url) ? 'Pasted description' : j.url.replace(/^https?:\/\/(www\.)?/, '')}{known > 0 && <span className="tag know">{countText(known)}</span>}</span>
                 <span className="sub">{p ? p.detail || p.stage : j.error && !j.fit ? <span className="amber">Couldn’t read this posting. Open to fix.</span> : j.fit?.summary || j.summary || ''}</span></span>
               <span className="row-ats">{keywords != null && <><b>{keywords}%</b> ATS</>}</span>
               <span className="row-end" onClick={e => e.stopPropagation()}>{stage === 'applied' ? SENT.includes(j.status) ? <><OutcomeSelect job={j} run={run} busy={busy}/><span className={'applied-on' + (j.action_required ? ' amber' : '')}>{j.action_required ? 'Reply needed' : `Applied ${date(j.submitted_at || j.created_at)}`}</span></>
@@ -190,12 +192,12 @@ export default function Simple() {
         </section>
       </div>}
       {screen === 'profile' && <Profile state={state} run={run} busy={busy}/>}
-      {screen === 'settings' && <SimpleSettings state={state} run={run} busy={busy}/>}
+      {screen === 'settings' && <SimpleSettings state={state} run={run} busy={busy} connectionsChanged={fresh.load}/>}
     </main>
 
     {removing.length > 0 ? <div className="toast" role="status">Deleted {removing[removing.length - 1].name}.<Button onClick={() => undo(removing[removing.length - 1].id)}>Undo</Button></div>
       : notice && <div className="toast" role="status"><Check size={16}/>{notice}<button onClick={() => setNotice('')} aria-label="Dismiss notification"><X size={14}/></button></div>}
-    {active && <SimpleJob key={active.id} job={active} stage={stageOf(active, state.progress?.[active.id])} state={state} run={run} busy={busy} error={error} close={() => setDetail(null)} remove={() => remove(active)}
+    {active && <SimpleJob key={active.id} job={active} stage={stageOf(active, state.progress?.[active.id])} state={state} run={run} busy={busy} error={error} people={fresh.data?.connections?.[active.company]} everyone={everyone} setEveryone={setEveryone} close={() => setDetail(null)} remove={() => remove(active)}
       kept={() => setTab('saved')} goProfile={() => {setDetail(null); setScreen('profile');}}/>}
   </div>;
 }

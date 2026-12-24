@@ -702,7 +702,7 @@ def test_connections_csv_import_matches_target_companies_and_keeps_ids(store):
         z.writestr("Basic_LinkedInDataExport/messages.csv", "private")
     assert [r["name"] for r in parse_connections(archive.getvalue())] == ["Ana Lopez", "Bo Chen"]  # only Connections.csv is read
     result = n.import_connections(CONNECTIONS_CSV.encode())
-    assert result == {"count": 2, "matched": 1}
+    assert result["count"] == 2 and result["new"] == 2 and result["matched"] == 1
     people = store.people()
     assert len(people) == 1 and people[0]["id"] == "person-001" and people[0]["connected"] and people[0]["profile_url"] == "https://www.linkedin.com/in/ana-lopez"
     assert "private" not in str(store.get("connections"))

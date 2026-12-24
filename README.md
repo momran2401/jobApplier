@@ -96,7 +96,7 @@ settings. Switch under **Settings > View**; both use the same data.
    eligibility questions). Answers are saved to your profile and reused.
 5. **Tracker** mode — **Log application** for jobs you applied to yourself; the mail icon checks your inbox
    for replies and flags what needs action.
-6. **Networking** — import your LinkedIn Connections.csv or paste profile links, research people with a source
+6. **Networking** — import your LinkedIn Connections.csv (people you know then show beside each job) or paste profile links, research people with a source
    behind every claim, and get first-message drafts (one real question, no pitch) that you review and send yourself.
 
 The full guide is in [docs/USER_GUIDE.md](docs/USER_GUIDE.md). Tests: `.venv/bin/python -m pytest -q`.

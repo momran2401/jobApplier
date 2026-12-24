@@ -2,20 +2,21 @@ import {useState} from 'react';
 import {ArrowUp, Check, CircleAlert, Download, ExternalLink, FileText, Plus, RefreshCw, Sparkles, Trash2, X} from 'lucide-react';
 import {api, date, Obj, PanelProps, SENT, webLink} from '../api';
 import {Button, Logo, OutcomeSelect, Progress} from '../ui';
+import {countText, EveryoneSwitch, PeopleList, useful} from './Connections';
 import {FitPanel, LetterPanel} from './JobDetail';
 import {Reconnect} from './SimpleSettings';
 
 /** Colour and wording of a 1 to 5 score. It informs; you decide. */
 export const tone = (score: number) => score >= 4 ? ['apply', 'Strong match'] : score >= 3 ? ['consider', 'Partial match'] : ['skip', 'Weak match'];
 
-type Props = PanelProps & {job: Obj, stage: 'decide' | 'saved' | 'applied', error: string, close: () => void, remove: () => void, kept: () => void, goProfile: () => void};
+type Props = PanelProps & {job: Obj, stage: 'decide' | 'saved' | 'applied', error: string, people?: Obj[], everyone: boolean, setEveryone: (v: boolean) => void, close: () => void, remove: () => void, kept: () => void, goProfile: () => void};
 
 /** One job in the simple view: the score and a yes or no, then the resume and letter once it is a yes. */
-export function SimpleJob({job, stage, state, run, busy, error, close, remove, kept, goProfile}: Props) {
+export function SimpleJob({job, stage, state, run, busy, error, people, everyone, setEveryone, close, remove, kept, goProfile}: Props) {
   const [copied, setCopied] = useState('');
   const progress = state.progress?.[job.id], working = !!progress, p = job.package, f = job.fit;
   const company = (state.companies || []).find((c: Obj) => c.id === job.company_id);
-  const verified = !!state.profile.verified;
+  const verified = !!state.profile.verified, known = useful(people, everyone);
   const copy = (key: string, text: string) => {navigator.clipboard.writeText(text).then(() => {setCopied(key); setTimeout(() => setCopied(''), 2000);}).catch(() => {});};
   const warnings = [...new Set<string>([...(f?.hard_stops || []), ...(job.fit_flags || [])])];
   const ats = p?.ats || job.ats;
@@ -50,6 +51,10 @@ export function SimpleJob({job, stage, state, run, busy, error, close, remove, k
           <p className="sub-text">If the page was misread, paste the real description. The job is scored again from it.</p><PasteBox job={job} run={run} busy={busy}/></details>}
 
         {warnings.length > 0 && <div className="sub-panel warn-panel"><h3>Check before applying</h3><ul>{warnings.map(w => <li key={w}>{w}</li>)}</ul></div>}
+
+        {!!people?.length && <div className="sub-panel"><h3>{known.length ? `${countText(known.length)} at ${job.company}` : `Only students or former connections at ${job.company}`}</h3>
+          {known.length > 0 && <PeopleList people={known}/>}
+          {(everyone || known.length < people.length) && <EveryoneSwitch on={everyone} set={setEveryone}/>}</div>}
 
         {stage !== 'decide' && <>
           {(stage === 'saved' || p?.resume) && <ResumePanel job={job} p={p} state={state} run={run} busy={busy} working={working} verified={verified} locked={stage === 'applied'} goProfile={goProfile}/>}

@@ -114,7 +114,8 @@ never connects or follows anyone, and never schedules follow-ups.
    how many people to research per run (default 5), and whether LinkedIn may be read.
 2. **Sources**: upload your LinkedIn **Connections.csv** (Settings & Privacy → Data privacy → Get a copy of your
    data → Connections; a whole archive is accepted, but only that one file is read and kept). Connections at
-   your target companies join the list. Paste profile links of people you found yourself, or run one public web
+   your target companies join the list. A newer file is merged into the saved one, so companies and titles LinkedIn no
+   longer exports are kept. The new view shows these people beside each job. Paste profile links of people you found yourself, or run one public web
    search per company (search engines often block automated lookups; an empty result just means nothing
    usable came back).
 3. **Research** reads sources for people already on the list, at most 5 per run and 30 LinkedIn pages a day,

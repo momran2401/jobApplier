@@ -19,6 +19,7 @@ import httpx
 from bs4 import BeautifulSoup
 
 from . import voice
+from .connections import merge
 from .factcheck import check as fact_check
 from .factcheck import describe as fact_describe
 from .security import public_url
@@ -125,8 +126,13 @@ def company_matches(name, company):
 
 
 def parse_connections(data):
+    return read_connections(data)[0]
+
+
+def read_connections(data):
     """LinkedIn's Connections.csv. A whole data-archive zip is accepted too, but only Connections.csv is read from
-    it; nothing else in the archive is kept. Returns rows with name, url, email, company, position, connected_on."""
+    it; nothing else in the archive is kept. Returns (rows with name, url, email, company, position,
+    connected_on; whether the file has company and title columns at all, which LinkedIn dropped in December 2026)."""
     if data[:2] == b"PK":
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             member = next((n for n in archive.namelist() if Path(n).name.lower() == "connections.csv"), None)
@@ -140,8 +146,8 @@ def parse_connections(data):
     start = next((i for i, line in enumerate(lines) if line.lower().startswith("first name")), None)
     if start is None:
         raise ValueError("This doesn't look like LinkedIn's Connections.csv (no 'First Name' header).")
-    rows = []
-    for r in csv.DictReader(io.StringIO("\n".join(lines[start:]))):
+    rows, table = [], csv.DictReader(io.StringIO("\n".join(lines[start:])))
+    for r in table:
         get = lambda k: (r.get(k) or "").strip()  # noqa: E731
         name = " ".join(x for x in (get("First Name"), get("Last Name")) if x)
         try:
@@ -152,7 +158,7 @@ def parse_connections(data):
             continue
         rows.append({"name": name, "url": url, "email": get("Email Address"), "company": get("Company"),
                      "position": get("Position"), "connected_on": get("Connected On")})
-    return rows
+    return rows, bool({"Company", "Position"} & set(table.fieldnames or []))
 
 
 def _unwrap(href):
@@ -304,19 +310,51 @@ class Networking:
         return self.store.save_person(person), True
 
     def import_connections(self, data):
-        rows = parse_connections(data)
+        """Works a new Connections.csv into the saved list. Nobody is deleted, and companies and titles the new file
+        leaves out are kept from before."""
+        rows, details = read_connections(data)
         if not rows:
             raise ValueError("Connections.csv has no rows.")
-        self.store.set("connections", {"imported_at": now(), "count": len(rows), "rows": rows})
-        self.store.set("connections_info", {"imported_at": now(), "count": len(rows)})
+        at, result = now(), []
+
+        def change(saved):
+            merged, stats, changes = merge(saved or {}, rows, details, at)
+            result[:] = [stats, changes]
+            return merged
+        self.store.modify("connections", None, change)
+        stats, changes = result
+        self.store.set("connections_info", {"imported_at": at, "count": stats["count"]})
+        self.follow_changes(changes)
         matched = self.match_connections()
-        self.store.event(None, f"Imported {len(rows)} LinkedIn connections; {matched} at your target companies joined the networking list.")
-        return {"count": len(rows), "matched": matched}
+        self.store.event(None, f"Imported {len(rows)} LinkedIn connections: {stats['new']} new, {stats['hidden']} no longer listed and now hidden; "
+                               f"{matched} at your target companies joined the networking list.")
+        return {**stats, "matched": matched, "details": details}
+
+    def follow_changes(self, changes):
+        """People already on the networking list get their new link, title and employer. Research, notes and drafts stay."""
+        moved = {url_key(old["url"]): (old, new) for old, new in changes if old["url"]
+                 and any(old.get(k) != new.get(k) for k in ("url", "company", "position"))}
+        people = self.store.people() if moved else []
+        taken = {url_key(p["profile_url"]) for p in people if p["profile_url"]}
+        for p in people:
+            old, new = moved.get(url_key(p["profile_url"]), (None, None))
+            if not old:
+                continue
+            changed = {}
+            if url_key(new["url"]) != url_key(old["url"]) and url_key(new["url"]) not in taken:
+                changed["profile_url"] = new["url"]
+            if new["position"] and new["position"] != old["position"] and p["headline"] in ("", old["position"]):
+                changed["headline"] = new["position"]
+            if new["company"] and new["company"] != old["company"]:
+                company = next((c for c in self.store.companies() if company_matches(new["company"], c)), None)
+                changed.update(company=company["name"] if company else new["company"], company_id=company["id"] if company else None)
+            if changed:
+                self.store.save_person({**p, **changed, "updated_at": now()})
 
     def match_connections(self):
         """Your first-degree connections at target companies join the list. Being connected to you says nothing
         about who knows anyone else, so mutuals stay unverified until you confirm them."""
-        rows = (self.store.get("connections") or {}).get("rows", [])
+        rows = [r for r in (self.store.get("connections") or {}).get("rows", []) if r["company"] and not r.get("missing_since")]
         added = 0
         for company in self.store.companies():
             for r in rows:

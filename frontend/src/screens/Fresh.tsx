@@ -2,6 +2,7 @@ import {useCallback, useEffect, useState} from 'react';
 import {LoaderCircle, Plus, Radar} from 'lucide-react';
 import {ago, api, date, Obj, Run} from '../api';
 import {Logo} from '../ui';
+import {EveryoneSwitch, KnownHere, useful} from './Connections';
 
 const WINDOWS = [['24', 'Last 24 hours'], ['48', 'Last 48 hours'], ['168', 'New this week'], ['all', 'All']] as const;
 const SOURCES: Obj = {greenhouse: 'Greenhouse', lever: 'Lever', ashby: 'Ashby', simplify: 'Simplify'};
@@ -27,7 +28,7 @@ export function useFresh(stamp: string) {
   const [data, setData] = useState<Obj | null>(null), [problem, setProblem] = useState('');
   const load = useCallback(() => api('/fresh').then(d => {
     if (!d.ai) return setProblem('JobApplier was updated. Quit and reopen it to see the new postings.');  // new screens, old program
-    setData(d); setProblem('');
+    setData(d); setProblem(d.connections ? '' : 'JobApplier was updated. Quit and reopen it to see who you know at each company.');
   }).catch(() => setProblem('Could not load the new postings. If you just updated JobApplier, restart it.')), []);
   useEffect(() => {load();}, [load, stamp]);
   useEffect(() => {const id = setInterval(load, 60000); return () => clearInterval(id);}, [load]);  // the daily scan can finish while this is open
@@ -42,12 +43,13 @@ function dayName(day: string) {
   return gap <= 0 ? 'Today' : gap === 1 ? 'Yesterday' : new Date(day + 'T12:00:00').toLocaleDateString(undefined, {weekday: 'long', month: 'short', day: 'numeric'});
 }
 
-export function Fresh({fresh, companies, run, busy, added}: {fresh: ReturnType<typeof useFresh>, companies: Obj[], run: Run, busy: string, added: () => void}) {
+export function Fresh({fresh, companies, run, busy, added, everyone, setEveryone}: {fresh: ReturnType<typeof useFresh>, companies: Obj[], run: Run, busy: string, added: () => void, everyone: boolean, setEveryone: (v: boolean) => void}) {
   const {data, problem, load} = fresh;
   const [hours, setHours] = useState('168'), [all, setAll] = useState(false), [text, setText] = useState(''), [pick, setPick] = useState(''), [limit, setLimit] = useState(PAGE);
   const jobs: Obj[] = data?.jobs || [], inWindow = jobs.filter(j => within(j, hours)), hidden = inWindow.filter(j => !j.relevant).length;
   const words = text.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const picked = (j: Obj, p: string) => p === 'worth' ? j.worth : p === 'high' ? j.level === 'high' : true;
+  const known = (j: Obj) => useful(data?.connections?.[j.company], everyone);
+  const picked = (j: Obj, p: string) => p === 'know' ? known(j).length > 0 : p === 'worth' ? j.worth : p === 'high' ? j.level === 'high' : true;
   const base = inWindow.filter(j => all || j.relevant), ai = data?.ai;
   const shown = base.filter(j => picked(j, pick) && words.every(w => `${j.company} ${j.title} ${j.location} ${j.field}`.toLowerCase().includes(w)));
   const last = data?.last;
@@ -64,12 +66,13 @@ export function Fresh({fresh, companies, run, busy, added}: {fresh: ReturnType<t
       <button type="button" key={v} className={'link-chip' + (hours === v ? ' on' : '')} aria-pressed={hours === v} onClick={() => {setHours(v); setLimit(PAGE);}}>{t} {jobs.filter(j => (all || j.relevant) && within(j, v)).length}</button>)}
       <input className="fresh-filter" placeholder="Filter by role, company or place" aria-label="Filter new postings" value={text} onChange={e => {setText(e.target.value); setLimit(PAGE);}}/>
       <button type="button" className="pill" disabled={!!busy} onClick={scan}>{busy === 'discover' ? <LoaderCircle size={13} className="spin"/> : <Radar size={13}/>}{busy === 'discover' ? 'Scanning' : 'Scan now'}</button></div>
-    <div className="outcomes fresh-picks" role="group" aria-label="Fit">{([['', 'All fits'], ['high', 'High likely fit'], ['worth', 'Worth applying']] as const).map(([v, t]) =>
+    <div className="outcomes fresh-picks" role="group" aria-label="Fit">{([['', 'All fits'], ['high', 'High likely fit'], ['worth', 'Worth applying'], ['know', 'Someone I know']] as const).map(([v, t]) =>
       <button type="button" key={v} className={'link-chip' + (pick === v ? ' on' : '')} aria-pressed={pick === v} onClick={() => {setPick(v); setLimit(PAGE);}}>{t} {base.filter(j => picked(j, v)).length}</button>)}
       {ai && <span className="small muted">{ai.running ? 'The AI is checking the best new ones now. ' : ''}{ai.limit ? `AI checks used today: ${ai.used} of ${ai.limit}.` : 'Daily AI checks are off.'}</span>}</div>
     {ai?.error && <div className="hint warn">The last AI check stopped: {ai.error}</div>}
     <div className="fresh-note small muted"><span>{last ? `Last scan ${ago(last.at)}.` : 'No scan yet. Click Scan now.'}</span>
-      {(hidden > 0 || all) && <label className="check"><input type="checkbox" checked={all} onChange={e => setAll(e.target.checked)}/>Show {hidden} that don’t fit (other fields, terms, countries or degrees)</label>}</div>
+      {(hidden > 0 || all) && <label className="check"><input type="checkbox" checked={all} onChange={e => setAll(e.target.checked)}/>Show {hidden} that don’t fit (other fields, terms, countries or degrees)</label>}
+      {data?.connections && <EveryoneSwitch on={everyone} set={setEveryone}/>}</div>
     {problem && <div className="hint warn">{problem}</div>}
     {!data ? !problem && <p className="col-empty">Loading</p> : shown.length === 0 ? <p className="col-empty">{words.length ? 'No matches.' : pick === 'worth' ? 'Nothing here yet. Jobs the daily AI check scores 4 or higher show up here.' : !jobs.length ? 'Nothing found yet.' : 'Nothing posted in this window.'}</p> : <div className="rows fresh">{shown.slice(0, limit).map((j, i) => <div key={j.id}>
       {(!i || shown[i - 1].day !== j.day) && <h3 className="fresh-day">{dayName(j.day)}</h3>}
@@ -87,7 +90,8 @@ export function Fresh({fresh, companies, run, busy, added}: {fresh: ReturnType<t
             {!j.checked && !j.requires.length && <span className="tag faint" title="The app could not read this posting’s text, so look for citizenship or clearance rules yourself.">citizenship not checked</span>}
             {!j.degree && <span className="tag faint" title="Neither the feed nor the posting says which degrees it is for.">degree not listed</span>}
             {j.us == null && <span className="tag faint">country unclear</span>}
-            {j.repost_of && <span className="tag amber" title={`The same title was listed under another link, first seen ${j.repost_of}.`}>reposted</span>}</span></span>
+            {j.repost_of && <span className="tag amber" title={`The same title was listed under another link, first seen ${j.repost_of}.`}>reposted</span>}
+            <KnownHere people={known(j)}/></span></span>
         <span className="fresh-date" title={SOURCE_HELP[j.date_source] || 'No source gives a posting date.'}>{j.posted_at ? <><b>{j.hours < 48 ? ago(j.posted_at) : date(j.posted_at)}</b><small>{SOURCES[j.date_source]}</small></> : <b>Unknown</b>}</span>
         <span className="row-actions" style={{margin: 0}}><button className="pill" disabled={!!busy} onClick={() => add(j)}>{busy === 'fresh:' + j.id ? <LoaderCircle size={12} className="spin"/> : <Plus size={12}/>}{j.fit ? 'Add' : 'Score'}</button>
           <button className="text-link" disabled={!!busy} onClick={() => dismiss(j)}>Dismiss</button></span>
