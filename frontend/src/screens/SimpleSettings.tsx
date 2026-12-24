@@ -1,6 +1,6 @@
 import {useEffect, useState} from 'react';
-import {api, PanelProps} from '../api';
-import {PageHead, Panel} from '../ui';
+import {ago, api, Obj, PanelProps} from '../api';
+import {Button, PageHead, Panel} from '../ui';
 
 /** Switches between the new and the classic view. Same data in both, so nothing is lost either way. */
 export function ViewSwitch({view, run, busy}: {view: 'new' | 'classic', run: PanelProps['run'], busy: string}) {
@@ -42,6 +42,34 @@ export function AiStatus({provider, name}: {provider: string, name?: string}) {
     {r && <span className="ai-actions">{canReconnect && <Reconnect provider={provider} label={r.ready ? 'Switch account' : 'Reconnect'}/>}<button type="button" className="text-link" onClick={() => setN(n + 1)}>{r.ready ? 'Test it' : 'Check again'}</button></span>}</p>;
 }
 
+/** The background scan (a macOS LaunchAgent), its email alerts and the daily AI limit. */
+function DailyScan({state, run, busy}: PanelProps) {
+  const [d, setD] = useState<Obj | null>(null), [script, setScript] = useState('');
+  const copyScript = () => run('script', async () => {
+    const r = await api('/tracker/script');
+    try {await navigator.clipboard.writeText(r.script); setScript('');} catch {setScript(r.script); throw new Error('The browser blocked copying. Copy the script from the box below.');}
+  }, 'Script copied.');
+  const load = () => api('/daily-scan').then(setD).catch(() => setD(null));
+  useEffect(() => {load();}, []);
+  const hourName = (h: number) => `${h % 12 || 12} ${h < 12 ? 'AM' : 'PM'}`;
+  const limit = state.settings.daily_scores ?? 5, choices = [...new Set([0, 3, 5, 10, 15, limit])].sort((a, b) => a - b);
+  return <Panel title="Daily scan and alerts" sub="Looks for new postings once a day, even when JobApplier is closed. If your Mac was asleep or off, it catches up when it is back.">
+    <div className="form-grid">
+      <label className="check" style={{alignSelf: 'end'}}><input type="checkbox" disabled={!!busy || !d} checked={!!d?.on} onChange={e => run('daily', async () => setD(await api('/daily-scan', 'PUT', {on: e.target.checked})), e.target.checked ? 'Daily scan is on.' : 'Daily scan is off.')}/>Scan every day</label>
+      <label className="field">Not before<select disabled={!!busy} value={state.settings.scan_hour ?? 8} onChange={e => run('settings', () => api('/settings', 'PUT', {scan_hour: +e.target.value}), 'Saved.')}>{Array.from({length: 24}, (_, h) => <option key={h} value={h}>{hourName(h)}</option>)}</select></label>
+      <label className="check" style={{alignSelf: 'end'}}><input type="checkbox" disabled={!!busy || !d} checked={!!d?.alerts_here} onChange={e => run('daily', async () => setD(await api('/daily-scan', 'PUT', {alerts: e.target.checked})), e.target.checked ? 'Email alerts are on.' : 'Email alerts are off.')}/>Email me new roles worth applying to</label>
+      <label className="field">New jobs the AI checks each day<select disabled={!!busy} value={limit} onChange={e => run('settings', () => api('/settings', 'PUT', {daily_scores: +e.target.value}), 'Saved.')}>{choices.map(n => <option key={n} value={n}>{n || 'None'}</option>)}</select></label>
+    </div>
+    {d?.alerts_here && <div className="row-actions"><Button disabled={!!busy} onClick={() => run('alert-test', () => api('/alerts/test', 'POST'), 'Test email sent. Check your inbox.')}>Send a test email</Button><Button disabled={!!busy} onClick={copyScript}>Copy the script</Button></div>}
+    {d?.alerts_here && <p className="small muted">First time only: copy the script and paste it over the old one in your tracker sheet (Extensions → Apps Script), save, then Deploy → Manage deployments → Edit → New version.</p>}
+    {script && <pre className="script">{script}</pre>}
+    {d?.alerts_elsewhere && <p className="small muted">Another Mac sends the alerts now. Ticking the box moves them to this one.</p>}
+    {d?.alert_error && <div className="hint warn">{d.alert_error}</div>}
+    <p className="small muted" style={{marginTop: 14}}>{d?.last_ok ? `Last daily scan ${ago(d.last_ok)}${d.alerts_here && d.alert_note ? `, ${d.alert_note}` : ''}. ` : ''}A free screen ranks every posting by the skills it names. Your main AI then checks only the best new ones, up to the number above. {limit
+      ? 'Emails cover jobs it scores 4 or higher' : 'With no AI checks, emails cover jobs with a high likely fit'}, posted in the last 48 hours, once each. They come from your own Gmail through your tracker sheet’s script. The first run sends nothing.</p>
+  </Panel>;
+}
+
 export function SimpleSettings({state, run, busy}: PanelProps) {
   const s = state.settings;
   const save = (changes: Record<string, unknown>) => run('settings', () => api('/settings', 'PUT', changes), 'Saved.');
@@ -51,6 +79,7 @@ export function SimpleSettings({state, run, busy}: PanelProps) {
   return <div className="page narrow">
     <PageHead title="Settings"/>
     <ViewSwitch view="new" run={run} busy={busy}/>
+    <DailyScan state={state} run={run} busy={busy}/>
     <Panel title="AI connection" sub="Used to read postings, score them and write your resume and letters.">
       <div className="form-grid">
         <label className="field">AI<select disabled={!!busy} value={s.provider} onChange={e => save({provider: e.target.value, model: defaultModel(e.target.value, s.fallback_model), ...(e.target.value === s.backup_ai ? {backup_ai: ''} : {})})}>

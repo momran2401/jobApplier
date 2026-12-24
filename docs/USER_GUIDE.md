@@ -56,10 +56,10 @@ The Dashboard's **Questions** panel collects everything the assistant needs from
 - **Posting status**: Read job uses the page's own structured data (schema.org JobPosting) for title, company,
   location and deadline when the site publishes it, and marks a posting *closed* (404, or "no longer accepting
   applications") or *expired* (past its stated validThrough). Autonomous mode will not apply to those.
-- **New postings**: the Dashboard's "New postings at companies you track" panel checks the public Greenhouse,
+- **New postings**: the new view's **New postings** tab lists fresh roles from the Simplify Summer 2027 list and the public Greenhouse,
   Lever and Ashby feeds of companies already on your Companies page, filtered by the keywords in Settings
-  (default: intern, internship, co-op, new grad, early career). No AI tokens, no scraping; **Add** or
-  **Dismiss** each one. In Tracker mode a "How it's going" tile shows applied, replies, interviews, offers,
+  (default: intern, internship, co-op, new grad, early career). No AI tokens, no scraping; **Score** or
+  **Dismiss** each one. A free screen ranks them, the AI checks the best few a day, and a daily scan and email alerts are in Settings (see the manual, section 10). In Tracker mode a "How it's going" tile shows applied, replies, interviews, offers,
   rejections, and how referrals and each mode are doing.
 
 ## Match score

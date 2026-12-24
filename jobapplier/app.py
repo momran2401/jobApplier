@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import followups, logos, projects
+from . import alerts, firstpass, followups, logos, projects, scan
 from . import profile as profiledoc
 from .ai import (
     HOSTED,
@@ -30,7 +30,7 @@ from .ai import (
     start_ollama,
 )
 from .browser import Browser
-from .discover import find_new
+from .discover import drop, fresh_jobs, scan_all
 from .documents import MAX_FILE, latex_source, save_latex_source, save_upload
 from .monitor import Monitor
 from .networking import Networking
@@ -242,7 +242,7 @@ def create_app(data_dir=None):
                 "last_inference": store.get("last_inference"), "progress": workflow.progress, "monitor": monitor.state(),
                 "batch_running": bool(workflow.batch_task and not workflow.batch_task.done()),
                 "events": store.events(), "sheet_fields": FIELDS, "networking": networking.summary(), "sync": sync.state(),
-                "discovered": store.get("discovered", {}), "discover_last": store.get("discover_last"),
+                "discovered": {k: e for k, e in store.get("discovered", {}).items() if not e.get("closed")}, "discover_last": store.get("discover_last"),
                 "capabilities": {"latex": tool_available("latex", lambda: shutil.which("tectonic") or shutil.which("pdflatex")),
                                  "anthropic_key": bool(secret("anthropic_key")), "sync_passphrase": bool(secret("sync_passphrase")),
                                  "codex": tool_available("codex", codex_path), "claude": tool_available("claude", claude_path),
@@ -251,7 +251,6 @@ def create_app(data_dir=None):
     @app.post("/api/jobs")
     async def import_jobs(body: ImportJobs):
         imported, duplicates, errors = [], [], []
-        found = store.get("discovered", {})
         for url in body.urls:
             try:
                 job, created = store.add_job(url)
@@ -264,15 +263,14 @@ def create_app(data_dir=None):
                 if body.analyze:
                     if created:
                         store.update(job["id"], {"undecided": True}, invalidate=False)
+                        firstpass.carry_over(store, job)
                     if job.get("fit_score") is None and job["status"] in {"new", "saved", "needs_attention", "advised"}:
                         try:
                             workflow.start(job["id"], "research")
                         except ValueError:
                             pass  # already being read
                 (imported if created else duplicates).append(job["id"])
-                for key in (job["url"], url.split("?")[0].rstrip("/")):  # added from the new-postings panel
-                    if found.pop(key, None) is not None:
-                        store.set("discovered", found)
+                drop(store, [url])  # added from the new-postings list
             except ValueError as exc:
                 errors.append({"url": url, "error": str(exc)})
         return {"imported": imported, "duplicates": duplicates, "errors": errors}
@@ -789,7 +787,7 @@ def create_app(data_dir=None):
         changes = await request.json()
         allowed = {"provider", "model", "ollama_url", "max_model_calls", "max_output_tokens", "tex_main", "skills_start", "skills_end", "fallback_enabled", "fallback_model", "ollama_context", "ollama_timeout", "effort", "fast_model", "always_letter", "match_enabled", "match_github", "default_mode", "autonomous_daily_cap", "autonomous_delay_minutes",
                    "monitor_minutes", "text_phone", "text_gateway", "text_kinds", "quiet_from", "quiet_to",
-                   "sync_enabled", "sync_folder", "sync_minutes", "discover_keywords",
+                   "sync_enabled", "sync_folder", "sync_minutes", "discover_keywords", "scan_hour", "daily_scores",
                    "fit_enabled", "fit_threshold", "reapply_cooldown_days", "followups_enabled", "ui_view", "fast_mode", "backup_ai", "score_with", "core_skills"}
         if set(changes) - allowed:
             raise ValueError("Unknown settings.")
@@ -816,7 +814,7 @@ def create_app(data_dir=None):
             raise ValueError("The fit threshold is a number between 1 and 5.")
         settings["fit_threshold"] = round(float(settings["fit_threshold"]), 1)
         for field, low, high in [("autonomous_daily_cap", 1, 50), ("autonomous_delay_minutes", 0, 120), ("monitor_minutes", 0, 240),
-                                 ("quiet_from", 0, 23), ("quiet_to", 0, 23), ("sync_minutes", 1, 60), ("reapply_cooldown_days", 0, 365)]:
+                                 ("quiet_from", 0, 23), ("quiet_to", 0, 23), ("sync_minutes", 1, 60), ("reapply_cooldown_days", 0, 365), ("scan_hour", 0, 23), ("daily_scores", 0, 25)]:
             if type(settings[field]) is not int or not low <= settings[field] <= high:
                 raise ValueError(f"{field} must be an integer between {low} and {high}.")
         if not isinstance(settings["fallback_enabled"], bool) or not isinstance(settings["fallback_model"], str) or not settings["fallback_model"].strip():
@@ -939,20 +937,59 @@ def create_app(data_dir=None):
             return PlainTextResponse(networking.list_csv(), media_type="text/csv", headers={"Content-Disposition": 'attachment; filename="networking-list.csv"'})
         return PlainTextResponse(networking.drafts_md(), media_type="text/markdown", headers={"Content-Disposition": 'attachment; filename="drafts.md"'})
 
+    checks = []  # the running AI check of new postings, if any
+
+    def start_checks():
+        async def run():
+            try:
+                await firstpass.score_best(store)
+            except ValueError:
+                pass  # the daily scan is already doing it
+        if not checks or checks[0].done():
+            checks[:] = [asyncio.create_task(run())]
+
     @app.post("/api/discover")
     async def discover_jobs():
-        """Check the job boards of the companies you track for new postings (no AI, no scraping)."""
-        return await find_new(store)
+        """Check the public feeds for new postings: tracked companies' boards and the Simplify list (no AI, no scraping).
+        What is left of today's AI checks then runs in the background."""
+        result = await scan_all(store)
+        start_checks()
+        return result
+
+    @app.get("/api/daily-scan")
+    async def daily_scan():
+        return scan.status(store)
+
+    @app.put("/api/daily-scan")
+    async def set_daily_scan(request: Request):
+        """Turn the macOS background job (`on`) or its email alerts (`alerts`) on or off. It runs with the app closed."""
+        body = await request.json()
+        if len(body) != 1 or set(body) - {"on", "alerts"} or not isinstance(on := next(iter(body.values())), bool):
+            raise ValueError("The daily scan and its alerts are on/off switches.")
+        if "alerts" in body:
+            if on and not sheets.connected():
+                raise ValueError("Connect your tracker sheet first; its script sends the email.")
+            scan.set_alerts(store, on)
+            return scan.status(store)
+        await asyncio.to_thread(*((scan.turn_on, store) if on else (scan.turn_off,)))
+        return scan.status(store)
+
+    @app.post("/api/alerts/test")
+    async def test_alert():
+        await alerts.send_test(store)
+        return {"sent": True}
+
+    @app.get("/api/fresh")
+    async def fresh():
+        """The new-postings list of the simple view. Its own route: too long for the state that is polled every second."""
+        return {"jobs": fresh_jobs(store), "last": store.get("discover_last"), "ai": {**firstpass.status(store), "running": bool(checks and not checks[0].done())}}
 
     @app.post("/api/discover/dismiss")
     async def discover_dismiss(request: Request):
         body = await request.json()
         url = str(body.get("url", ""))
-        found = store.get("discovered", {})
-        if url in found:
-            found.pop(url)
-            store.set("discovered", found)
-            store.set("discover_dismissed", {**store.get("discover_dismissed", {}), url: now()})
+        if url.startswith("http"):
+            drop(store, [url], dismiss=True)
         return {"dismissed": url}
 
     @app.post("/api/sync/now")
@@ -962,8 +999,11 @@ def create_app(data_dir=None):
 
     @app.post("/api/stop")
     async def stop_everything():
-        """Stop button: cancels running preparations, advice, ingests, networking runs and the email check."""
+        """Stop button: cancels running preparations, advice, ingests, networking runs, the email check and the AI check of new postings."""
         n = workflow.stop_all() + monitor.stop()
+        if checks and not checks[0].done():
+            checks[0].cancel()
+            n += 1
         store.event(None, f"Stopped {n} running operation(s)." if n else "Nothing was running.")
         return {"stopped": n}
 

@@ -2,12 +2,13 @@ import {useCallback, useEffect, useRef, useState} from 'react';
 import {ArrowUpRight, Check, CircleAlert, Link2, LoaderCircle, Moon, Search, Square, Sun, X} from 'lucide-react';
 import {ago, api, date, hasToken, labels, matches, Obj, SENT, webLink} from './api';
 import {Button, Logo, OutcomeSelect} from './ui';
+import {Fresh, useFresh, within} from './screens/Fresh';
 import {Profile} from './screens/Profile';
 import {SimpleJob, tone} from './screens/SimpleJob';
 import {SimpleSettings} from './screens/SimpleSettings';
 
 const NAV = [['jobs', 'Jobs'], ['profile', 'Profile'], ['settings', 'Settings']] as const;
-const TABS = [['decide', 'To decide'], ['saved', 'Saved'], ['applied', 'Applied']] as const;
+const TABS = [['fresh', 'New postings'], ['decide', 'To decide'], ['saved', 'Saved'], ['applied', 'Applied']] as const;
 const OUTCOME_TABS = ['all', 'waiting', 'interview', 'offer', 'rejected', 'withdrawn'];
 const EMPTY: Obj = {decide: 'Nothing to decide. Paste a job link above to score it.', saved: 'No saved jobs yet. Open a scored job and choose Apply.', applied: 'Nothing applied to yet.'};
 type How = 'one' | 'many' | 'text';
@@ -31,7 +32,7 @@ export function stageOf(j: Obj, progress?: Obj): 'decide' | 'saved' | 'applied' 
 
 export default function Simple() {
   const lastState = useRef('');
-  const [state, setState] = useState<Obj | null>(null), [screen, setScreen] = useState('jobs'), [tab, setTab] = useState<string>('decide');
+  const [state, setState] = useState<Obj | null>(null), [screen, setScreen] = useState('jobs'), [tab, setTab] = useState<string>('fresh');
   const [theme, setTheme] = useState(readTheme), [links, setLinks] = useState(''), [how, setHowState] = useState<How>(() => {try {return HOW.find(([v]) => v === localStorage.getItem('paste'))?.[0] || 'one';} catch {return 'one';}}), [post, setPost] = useState({text: '', url: '', company: '', title: ''}), [query, setQuery] = useState(''), [outcome, setOutcome] = useState('all');
   const [detail, setDetail] = useState<string | null>(null), [busy, setBusy] = useState(''), [notice, setNotice] = useState(''), [error, setError] = useState('');
   const [removing, setRemoving] = useState<{id: string, name: string}[]>([]);
@@ -57,6 +58,7 @@ export default function Simple() {
     catch (e: any) {setError(e.message);}
     finally {setBusy('');}
   }
+  const fresh = useFresh(state ? `${state.discover_last?.at}|${state.jobs.length}` : '');
   useEffect(() => {if (notice) {const id = setTimeout(() => setNotice(''), 5000); return () => clearTimeout(id);}}, [notice]);
   useEffect(() => {document.body.classList.toggle('modal-open', !!detail); return () => document.body.classList.remove('modal-open');}, [detail]);
   useEffect(() => {
@@ -110,7 +112,7 @@ export default function Simple() {
   const inOutcome = (j: Obj, o: string) => o === 'all' || (o === 'waiting' ? !['interview', 'offer', 'rejected', 'withdrawn'].includes(j.status) : j.status === o);
   const count = (o: string) => groups.applied.filter(j => inOutcome(j, o)).length;
   const only = outcome === 'all' || count(outcome) ? outcome : 'all';  // the last one moved out: show everything again
-  const shown = q ? jobs.filter(j => matches(j, q)) : tab === 'applied' ? groups.applied.filter(j => inOutcome(j, only)) : groups[tab];
+  const shown = q ? jobs.filter(j => matches(j, q)) : tab === 'applied' ? groups.applied.filter(j => inOutcome(j, only)) : groups[tab] || [];
   const active = jobs.find(j => j.id === detail);
   const companyOf = (j: Obj) => (state.companies || []).find((c: Obj) => c.id === j.company_id);
 
@@ -163,12 +165,12 @@ export default function Simple() {
 
         <section className="board">
           <div className="rule-head">
-            <div className="filters" role="tablist">{TABS.map(([id, title]) => <button key={id} role="tab" aria-selected={!q && tab === id} className={!q && tab === id ? 'on' : ''} onClick={() => {setTab(id); setQuery('');}}>{title} <em>{groups[id].length}</em></button>)}</div>
+            <div className="filters" role="tablist">{TABS.map(([id, title]) => <button key={id} role="tab" aria-selected={!q && tab === id} className={!q && tab === id ? 'on' : ''} onClick={() => {setTab(id); setQuery('');}}>{title} <em>{id === 'fresh' ? (fresh.data?.jobs || []).filter((j: Obj) => j.relevant && within(j, '168')).length : groups[id].length}</em></button>)}</div>
             <label className="search"><Search size={14}/><input placeholder="Search name or #number" aria-label="Search all jobs" value={query} onChange={e => setQuery(e.target.value)}/></label>
           </div>
           {!q && tab === 'applied' && groups.applied.length > 0 && <div className="outcomes" role="group" aria-label="Filter by status">{OUTCOME_TABS.filter(o => o === 'all' || o === 'waiting' || count(o)).map(o =>
             <button type="button" key={o} className={'link-chip' + (only === o ? ' on' : '')} aria-pressed={only === o} onClick={() => setOutcome(o)}>{({all: 'All', waiting: 'Waiting'} as Obj)[o] || labels[o]} {count(o)}</button>)}</div>}
-          {shown.length === 0 ? <p className="col-empty">{q ? 'No matches.' : EMPTY[tab]}</p> : <div className="rows">{shown.map(j => {
+          {!q && tab === 'fresh' ? <Fresh fresh={fresh} companies={state.companies || []} run={run} busy={busy} added={() => setNotice('Scoring it now. It is under To decide.')}/> : shown.length === 0 ? <p className="col-empty">{q ? 'No matches.' : EMPTY[tab]}</p> : <div className="rows">{shown.map(j => {
             const p = state.progress?.[j.id], stage = stageOf(j, p), keywords = j.package?.ats?.percent ?? j.ats?.percent;
             return <div className="row" key={j.id} role="button" tabIndex={0} onClick={() => setDetail(j.id)} onKeyDown={e => {if (e.key === 'Enter' && e.target === e.currentTarget) setDetail(j.id);}}>
               {p?.operation === 'research' ? <LoaderCircle size={20} className="spin muted"/> : j.fit_score != null
