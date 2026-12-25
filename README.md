@@ -56,6 +56,9 @@ from. A free screen ranks them by how well they match your profile, and your AI 
 Under **Applied**, each job has a status you can change: Waiting, Interview, Offer, Rejected or Withdrawn. The buttons above the list filter by it,
 and the tracker sheet gets the same status.
 
+**Sort by** puts To decide, Saved and Applied in order of match score, ATS keywords, company, job title or date added. To decide and Saved can also
+sort by deadline, and Applied by date applied or status. Each list remembers its own choice.
+
 Every posting has its own number (#12), which never changes or gets reused when you delete one. Search for it to jump to the job. The tailored
 resume saves as `First Last - Company-12.pdf`.
 
